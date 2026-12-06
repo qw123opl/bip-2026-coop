@@ -1,9 +1,17 @@
 import {
+  GRID_SIZE,
+  PLAYER_RADIUS,
+  SKILL_COOLDOWN,
   TICK_DT,
+  blockedAt,
   stepMovement,
+  type BossView,
+  type FxEvent,
   type PlayerState,
+  type Role,
   type ServerMessage,
   type SkillSlot,
+  type TileCode,
 } from "@bip/shared";
 import type { Move } from "./input.ts";
 
@@ -19,6 +27,15 @@ export type RenderPlayer = {
   color: number;
   skill: 0 | 1 | 2 | 3;
   local: boolean;
+};
+
+export type RenderFrame = {
+  players: RenderPlayer[];
+  tiles: TileCode[];
+  boss: BossView | null;
+  fx: FxEvent[];
+  shake: boolean;
+  self: { role: Role; cd: number };
 };
 
 export type NetStatus = {
@@ -39,14 +56,20 @@ type RemoteSample = {
   skill: 0 | 1 | 2 | 3;
 };
 
+export function hasResumeToken(): boolean {
+  return readResume() !== null;
+}
+
 export function createNet(options: {
   url: string;
   room: string | undefined;
+  role: Role;
   onStatus: (status: NetStatus) => void;
 }): {
   tick: (dt: number, move: Move) => void;
-  sample: (now: number, dt: number) => RenderPlayer[];
+  sample: (now: number, dt: number) => RenderFrame;
   skill: (slot: SkillSlot) => void;
+  cooldown: () => number;
   close: () => void;
 } {
   const remotes = new Map<string, RemoteSample[]>();
@@ -66,6 +89,12 @@ export function createNet(options: {
   let errZ = 0;
   let hasSim = false;
   let myColor = 0;
+  let myRole: Role = options.role;
+  let myCd = 0;
+  const tiles: TileCode[] = Array.from({ length: GRID_SIZE * GRID_SIZE }, () => 0);
+  let boss: BossView | null = null;
+  const pendingFx: FxEvent[] = [];
+  let pendingShake = false;
   let serverSkill: 0 | 1 | 2 | 3 = 0;
   let flashSlot: 0 | 1 | 2 | 3 = 0;
   let flashUntil = 0;
@@ -74,7 +103,7 @@ export function createNet(options: {
 
   connect();
 
-  return { tick, sample, skill, close };
+  return { tick, sample, skill, cooldown, close };
 
   function connect(): void {
     if (closedByUs) return;
@@ -86,6 +115,7 @@ export function createNet(options: {
       const resume = readResume();
       const join = {
         t: "join" as const,
+        role: options.role,
         ...(roomCode ? { room: roomCode } : {}),
         ...(resume ? { resume } : {}),
       };
@@ -112,10 +142,12 @@ export function createNet(options: {
         errX = 0;
         errZ = 0;
         live = true;
+        applyWorld(message);
         applyPlayers(message.players, message.ack, performance.now());
         setStatus({ phase: "live", room: message.room, banner: null, count: message.players.length });
         return;
       }
+      applyWorld(message);
       applyPlayers(message.players, message.ack, performance.now());
       setStatus({ count: message.players.length, phase: "live", banner: null });
     };
@@ -144,7 +176,7 @@ export function createNet(options: {
   function pushInput(move: Move): void {
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     seq += 1;
-    const next = stepMovement(simX, simZ, simYaw, move.x, move.z);
+    const next = stepMovement(simX, simZ, simYaw, move.x, move.z, TICK_DT, probe);
     simX = next.x;
     simZ = next.z;
     simYaw = next.yaw;
@@ -158,10 +190,15 @@ export function createNet(options: {
     flashSlot = slot;
     flashUntil = performance.now() + FLASH_MS;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    if (slot === 1 && myCd <= 0) myCd = SKILL_COOLDOWN;
     socket.send(JSON.stringify({ t: "skill", slot }));
   }
 
-  function sample(now: number, dt: number): RenderPlayer[] {
+  function cooldown(): number {
+    return myCd;
+  }
+
+  function sample(now: number, dt: number): RenderFrame {
     const decay = Math.exp(-16 * dt);
     errX *= decay;
     errZ *= decay;
@@ -191,7 +228,10 @@ export function createNet(options: {
         local: false,
       });
     }
-    return players;
+    const fx = pendingFx.splice(0, pendingFx.length);
+    const shake = pendingShake;
+    pendingShake = false;
+    return { players, tiles, boss, fx, shake, self: { role: myRole, cd: myCd } };
   }
 
   function applyPlayers(players: PlayerState[], ack: number, now: number): void {
@@ -200,6 +240,8 @@ export function createNet(options: {
       present.add(player.id);
       if (player.id === myId) {
         myColor = player.color;
+        myRole = player.role;
+        myCd = player.cd;
         serverSkill = player.skill;
         reconcile(player, ack);
         continue;
@@ -220,7 +262,7 @@ export function createNet(options: {
     let z = server.z;
     let yaw = server.yaw;
     for (const input of pending) {
-      const next = stepMovement(x, z, yaw, input.x, input.z);
+      const next = stepMovement(x, z, yaw, input.x, input.z, TICK_DT, probe);
       x = next.x;
       z = next.z;
       yaw = next.yaw;
@@ -262,6 +304,19 @@ export function createNet(options: {
       skill: player.skill,
     });
     if (history.length > 40) history.splice(0, history.length - 40);
+  }
+
+  function probe(x: number, z: number): boolean {
+    return blockedAt(tiles, x, z, PLAYER_RADIUS, boss?.alive ? boss : null);
+  }
+
+  function applyWorld(message: Extract<ServerMessage, { t: "welcome" | "snapshot" }>): void {
+    if (message.tiles.length === tiles.length) {
+      for (let i = 0; i < tiles.length; i += 1) tiles[i] = message.tiles[i] ?? 0;
+    }
+    boss = message.boss;
+    if (message.fx.length > 0) pendingFx.push(...message.fx);
+    if (message.shake) pendingShake = true;
   }
 
   function close(): void {

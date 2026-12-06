@@ -158,6 +158,11 @@ body {
 
 .skill[data-slot="1"] {
   border-color: #3aa0ff;
+  font-size: clamp(13px, 3.4vmin, 16px);
+}
+
+.skill[hidden] {
+  display: none;
 }
 .skill[data-slot="2"] {
   border-color: #ff5a7a;
@@ -171,6 +176,61 @@ body {
   transform: scale(0.9);
   background: #fff;
   color: #171b28;
+}
+
+#floaters {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.floater {
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: #fff;
+  font-weight: 800;
+  text-shadow:
+    -1px 0 #12141c,
+    1px 0 #12141c,
+    0 -1px #12141c,
+    0 1px #12141c;
+}
+
+.floater.tick {
+  font-size: 16px;
+}
+
+.floater.heavy {
+  font-size: 28px;
+}
+
+#role-picker {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 12px;
+  padding: calc(24px + var(--safe-top)) calc(20px + var(--safe-right)) calc(24px + var(--safe-bottom))
+    calc(20px + var(--safe-left));
+  background: #171b28;
+}
+
+#role-picker[hidden] {
+  display: none;
+}
+
+#role-picker button {
+  min-height: 64px;
+  border-radius: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.4);
+  background: rgba(255, 255, 255, 0.06);
+  color: inherit;
+  font: 600 18px/1.35 system-ui, sans-serif;
+  padding: 12px 16px;
 }
 
 @media (max-height: 420px) {

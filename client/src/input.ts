@@ -4,7 +4,7 @@ const MOVE_KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowdown", "arrowlef
 
 export type Move = { x: number; z: number };
 
-export function createInput(options: { onSkill: (slot: SkillSlot) => void }): {
+export function createInput(options: { onSkill: (slot: SkillSlot) => void; canCast: () => boolean }): {
   getMove: () => Move;
   destroy: () => void;
 } {
@@ -34,7 +34,7 @@ export function createInput(options: { onSkill: (slot: SkillSlot) => void }): {
       (event) => {
         event.preventDefault();
         const slot = Number(button.dataset.slot);
-        if (!isSkillSlot(slot)) return;
+        if (slot !== 1 || !isSkillSlot(slot) || !options.canCast()) return;
         pulse(button);
         options.onSkill(slot);
       },
@@ -91,14 +91,12 @@ export function createInput(options: { onSkill: (slot: SkillSlot) => void }): {
       event.preventDefault();
     }
     if (event.repeat) return;
-    if (key === "1" || key === "2" || key === "3") {
-      event.preventDefault();
-      const slot = Number(key);
-      if (!isSkillSlot(slot)) return;
-      const button = document.querySelector<HTMLButtonElement>(`.skill[data-slot="${slot}"]`);
-      if (button) pulse(button);
-      options.onSkill(slot);
-    }
+    if (key !== "1") return;
+    event.preventDefault();
+    if (!options.canCast()) return;
+    const button = document.querySelector<HTMLButtonElement>(`.skill[data-slot="1"]`);
+    if (button) pulse(button);
+    options.onSkill(1);
   }
 
   function onKeyUp(event: KeyboardEvent): void {

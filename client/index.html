@@ -21,15 +21,21 @@
         <button id="room-label" type="button">連線中…</button>
         <span id="count-label"></span>
       </div>
-      <p id="hint">左下移動 · 右下技能 · 桌機 WASD 與 1/2/3</p>
+      <p id="hint">左下移動 · 右下技能 · 桌機 WASD 與 1</p>
       <p id="banner" hidden></p>
       <div id="stick" aria-label="移動搖桿">
         <div id="stick-knob"></div>
       </div>
       <div id="skills">
-        <button class="skill" type="button" data-slot="1" aria-label="技能 1">1</button>
-        <button class="skill" type="button" data-slot="2" aria-label="技能 2">2</button>
-        <button class="skill" type="button" data-slot="3" aria-label="技能 3">3</button>
+        <button class="skill" type="button" data-slot="1" aria-label="技能 1">裂地</button>
+        <button class="skill" type="button" data-slot="2" aria-label="技能 2" hidden>2</button>
+        <button class="skill" type="button" data-slot="3" aria-label="技能 3" hidden>3</button>
+      </div>
+      <div id="floaters"></div>
+      <div id="role-picker">
+        <button id="role-shatter" type="button">裂地者，坑不能走</button>
+        <button id="role-ember" type="button">元素師，火會延燒再熄滅</button>
+        <button id="role-builder" type="button">築地者，平地起牆，坑上搭橋</button>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
