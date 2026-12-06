@@ -8,12 +8,6 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-/**
- * One movement step of `dt` seconds. The server applies this at most once
- * per tick, so extra input commands cannot buy extra simulation time.
- * When `probe` returns true the destination is blocked. The step tries the
- * full move, then x only, then z only. Yaw still follows the stick.
- */
 export function stepMovement(
   x: number,
   z: number,

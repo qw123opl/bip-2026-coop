@@ -22,7 +22,7 @@ export const BOSS_AGGRO_RANGE = 7;
 export const BOSS_STRIKE_LINGER = 8;
 export const PLAYER_STRIKE_DAMAGE = 12;
 export const BOSS_SPAWN_X = 0.5;
-export const BOSS_SPAWN_Z = 5.5;
+export const BOSS_SPAWN_Z = -5.5;
 
 export type Role = "shatter" | "ember" | "builder";
 

@@ -1,5 +1,3 @@
-/** Wire format shared by the server and the client. Movement and the match sim live beside this file. */
-
 import type { FxEvent, Role, TileCode } from "./sim";
 
 export type { FxEvent, Role, TileCode };

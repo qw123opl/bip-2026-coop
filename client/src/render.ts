@@ -36,12 +36,6 @@ type Avatar = {
   used: boolean;
 };
 
-/**
- * Mobile budget for this skeleton: Lambert materials, no shadow map, no
- * postprocessing, shared geometries, and a device-pixel-ratio cap. Later
- * effects should stay inside this frame instead of turning those back on
- * for every object.
- */
 const CELL_COUNT = GRID_SIZE * GRID_SIZE;
 const GROUND = 0x8d877b;
 const PIT = 0x12141c;
@@ -61,7 +55,7 @@ export function createWorld(canvas: HTMLCanvasElement): {
   const camera = new PerspectiveCamera(38, 1, 0.1, 200);
   const renderer = new WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias: false,
     alpha: false,
     powerPreference: "high-performance",
     failIfMajorPerformanceCaveat: false,
@@ -277,14 +271,11 @@ function syncAvatars(avatars: Avatar[], players: RenderFrame["players"]): void {
 }
 
 function createTerrain(scene: Scene): { sync: (tiles: RenderFrame["tiles"], flashes: Map<number, number>, now: number) => void } {
-  const ground = batch(new BoxGeometry(0.96, 0.16, 0.96), new MeshLambertMaterial({ color: GROUND }));
-  const pit = batch(new BoxGeometry(0.98, 0.7, 0.98), new MeshLambertMaterial({ color: PIT }));
-  const wall = batch(new BoxGeometry(0.92, 1.15, 0.92), new MeshLambertMaterial({ color: WALL }));
-  const plank = batch(new BoxGeometry(0.9, 0.14, 0.9), new MeshLambertMaterial({ color: PLANK }));
-  const fire = batch(
-    new BoxGeometry(0.42, 0.7, 0.42),
-    new MeshLambertMaterial({ color: FIRE, emissive: FIRE, emissiveIntensity: 0.85 }),
-  );
+  const ground = batch(new BoxGeometry(0.96, 0.16, 0.96), new MeshLambertMaterial({ color: WHITE }));
+  const pit = batch(new BoxGeometry(0.98, 0.7, 0.98), new MeshLambertMaterial({ color: WHITE }));
+  const wall = batch(new BoxGeometry(0.92, 1.15, 0.92), new MeshLambertMaterial({ color: WHITE }));
+  const plank = batch(new BoxGeometry(0.68, 0.14, 0.68), new MeshLambertMaterial({ color: WHITE }));
+  const fire = batch(new BoxGeometry(0.55, 0.7, 0.55), new MeshBasicMaterial({ color: WHITE }));
   scene.add(ground, pit, wall, plank, fire);
   const dummy = new Object3D();
   const tint = new Color();
@@ -361,8 +352,8 @@ function createBoss(scene: Scene): { sync: (boss: RenderFrame["boss"], camera: P
       group.visible = true;
       group.position.set(boss.x, 0, boss.z);
       body.rotation.y = boss.yaw;
-      bodyMat.emissive.setHex(boss.flash ? WHITE : 0x000000);
-      bodyMat.emissiveIntensity = boss.flash ? 1 : 0;
+      bodyMat.emissive.setHex(boss.flash ? 0xfff1c7 : 0x000000);
+      bodyMat.emissiveIntensity = boss.flash ? 0.55 : 0;
       const ratio = boss.maxHp > 0 ? Math.max(0, Math.min(1, boss.hp / boss.maxHp)) : 0;
       front.scale.x = Math.max(ratio, 0.001);
       front.position.x = -0.9 * (1 - ratio);
@@ -460,7 +451,7 @@ function noteFx(view: RenderFrame, flashes: Map<number, number>, floaters: Retur
   }
 }
 
-function batch(geometry: BoxGeometry, material: MeshLambertMaterial): InstancedMesh {
+function batch(geometry: BoxGeometry, material: MeshLambertMaterial | MeshBasicMaterial): InstancedMesh {
   const mesh = new InstancedMesh(geometry, material, CELL_COUNT);
   mesh.count = 0;
   mesh.frustumCulled = false;

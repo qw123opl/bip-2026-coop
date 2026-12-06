@@ -49,8 +49,7 @@ type Player = {
   /** Highest command seq accepted into the queue (may still be unsimulated). */
   accepted: number;
   queue: Command[];
-  /** Skill 1 wants a cast on the next tick. Slots 2 and 3 only flash. */
-  cast: boolean;
+  pending: 0 | SkillSlot;
   skill: 0 | SkillSlot;
   skillUntil: number;
   inputsInWindow: number;
@@ -127,6 +126,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
         existing.queue.length = 0;
         existing.seq = 0;
         existing.accepted = 0;
+        existing.pending = 0;
         if (previous !== ws) previous.close();
         sendWelcome(existing, room);
         return existing;
@@ -146,7 +146,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
       seq: 0,
       accepted: 0,
       queue: [],
-      cast: false,
+      pending: 0,
       skill: 0,
       skillUntil: 0,
       inputsInWindow: 0,
@@ -181,7 +181,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
     if (!room) return;
     player.skill = msg.slot;
     player.skillUntil = room.sim.tick + SKILL_FLASH_TICKS;
-    if (msg.slot === 1) player.cast = true;
+    player.pending = msg.slot;
   }
 
   function allowInput(player: Player): boolean {
@@ -205,9 +205,9 @@ export function startGameServer(options: { host: string; port: number }): Promis
           id: player.id,
           moveX: command?.x ?? 0,
           moveZ: command?.z ?? 0,
-          cast: player.cast,
+          cast: player.pending === 1,
         });
-        player.cast = false;
+        player.pending = 0;
         if (command) player.seq = command.seq;
       }
       const result = simulateTick(room.sim, commands);
