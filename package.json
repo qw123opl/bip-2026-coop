@@ -1,0 +1,23 @@
+{
+  "name": "bip-2026-coop",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "HOST=127.0.0.1 PORT=8787 concurrently -k -n server,client -c cyan,magenta \"npm run dev -w @bip/server\" \"npm run dev -w @bip/client\"",
+    "test": "npm run test -w @bip/server",
+    "typecheck": "npm run typecheck -w @bip/shared && npm run typecheck -w @bip/server && npm run typecheck -w @bip/client",
+    "build": "npm run build -w @bip/client"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}
