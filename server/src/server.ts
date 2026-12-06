@@ -2,15 +2,25 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import {
+  BOSS_STRIKE_RADIUS,
   MAX_PLAYERS,
   SKILL_FLASH_TICKS,
   TICK_RATE,
+  addActor,
+  createMatch,
+  encodeTiles,
   isSkillSlot,
-  stepMovement,
+  removeActor,
+  simulateTick,
+  type BossView,
   type ClientMessage,
+  type FxEvent,
   type PlayerState,
+  type Role,
   type ServerMessage,
+  type SimState,
   type SkillSlot,
+  type TickCommand,
 } from "@bip/shared";
 
 const ROOM_PATTERN = /^[A-Za-z0-9]{2,8}$/;
@@ -33,15 +43,14 @@ type Player = {
   token: string;
   ws: WebSocket;
   roomCode: string;
-  x: number;
-  z: number;
-  yaw: number;
   color: number;
   /** Highest command seq already simulated. Sent back as ack. */
   seq: number;
   /** Highest command seq accepted into the queue (may still be unsimulated). */
   accepted: number;
   queue: Command[];
+  /** Skill 1 wants a cast on the next tick. Slots 2 and 3 only flash. */
+  cast: boolean;
   skill: 0 | SkillSlot;
   skillUntil: number;
   inputsInWindow: number;
@@ -51,7 +60,9 @@ type Player = {
 
 type Room = {
   code: string;
-  tick: number;
+  sim: SimState;
+  fx: FxEvent[];
+  shake: boolean;
   players: Map<string, Player>;
 };
 
@@ -131,13 +142,11 @@ export function startGameServer(options: { host: string; port: number }): Promis
       token: randomBytes(32).toString("hex"),
       ws,
       roomCode: room.code,
-      x: spawn.x,
-      z: spawn.z,
-      yaw: Math.atan2(-spawn.x, -spawn.z),
       color: allocColor(room),
       seq: 0,
       accepted: 0,
       queue: [],
+      cast: false,
       skill: 0,
       skillUntil: 0,
       inputsInWindow: 0,
@@ -145,6 +154,14 @@ export function startGameServer(options: { host: string; port: number }): Promis
       disconnectTimer: null,
     };
     room.players.set(created.id, created);
+    room.sim = addActor(room.sim, {
+      id: created.id,
+      x: spawn.x,
+      z: spawn.z,
+      yaw: Math.atan2(-spawn.x, -spawn.z),
+      role: msg.role ?? "shatter",
+      cd: 0,
+    });
     sendWelcome(created, room);
     return created;
   }
@@ -163,7 +180,8 @@ export function startGameServer(options: { host: string; port: number }): Promis
     const room = rooms.get(player.roomCode);
     if (!room) return;
     player.skill = msg.slot;
-    player.skillUntil = room.tick + SKILL_FLASH_TICKS;
+    player.skillUntil = room.sim.tick + SKILL_FLASH_TICKS;
+    if (msg.slot === 1) player.cast = true;
   }
 
   function allowInput(player: Player): boolean {
@@ -178,26 +196,36 @@ export function startGameServer(options: { host: string; port: number }): Promis
 
   function tick(): void {
     for (const room of rooms.values()) {
-      room.tick += 1;
+      if (room.players.size === 0) continue;
+      const commands: TickCommand[] = [];
       for (const player of room.players.values()) {
         const command = player.queue[player.queue.length - 1];
         player.queue.length = 0;
-        if (command) {
-          const next = stepMovement(player.x, player.z, player.yaw, command.x, command.z);
-          player.x = next.x;
-          player.z = next.z;
-          player.yaw = next.yaw;
-          player.seq = command.seq;
-        }
-        if (player.skill !== 0 && room.tick >= player.skillUntil) player.skill = 0;
+        commands.push({
+          id: player.id,
+          moveX: command?.x ?? 0,
+          moveZ: command?.z ?? 0,
+          cast: player.cast,
+        });
+        player.cast = false;
+        if (command) player.seq = command.seq;
+      }
+      const result = simulateTick(room.sim, commands);
+      room.sim = result.state;
+      room.fx = result.fx;
+      room.shake = result.shake;
+      for (const player of room.players.values()) {
+        if (player.skill !== 0 && room.sim.tick >= player.skillUntil) player.skill = 0;
       }
       const states = snapshotPlayers(room);
+      const world = worldFields(room);
       for (const player of room.players.values()) {
         const message: ServerMessage = {
           t: "snapshot",
-          tick: room.tick,
+          tick: room.sim.tick,
           ack: player.seq,
           players: states,
+          ...world,
         };
         send(player.ws, message);
       }
@@ -224,13 +252,14 @@ export function startGameServer(options: { host: string; port: number }): Promis
     const current = room.players.get(player.id);
     if (!current || current.ws !== player.ws) return;
     room.players.delete(player.id);
+    room.sim = removeActor(room.sim, player.id);
     if (room.players.size === 0) rooms.delete(room.code);
   }
 
   function getOrCreateRoom(code: string): Room {
     const existing = rooms.get(code);
     if (existing) return existing;
-    const room: Room = { code, tick: 0, players: new Map() };
+    const room: Room = { code, sim: createMatch(), fx: [], shake: false, players: new Map() };
     rooms.set(code, room);
     return room;
   }
@@ -252,9 +281,10 @@ export function startGameServer(options: { host: string; port: number }): Promis
       id: player.id,
       token: player.token,
       room: room.code,
-      tick: room.tick,
+      tick: room.sim.tick,
       ack: player.seq,
       players: snapshotPlayers(room),
+      ...worldFields(room),
     });
   }
 
@@ -281,16 +311,52 @@ export function startGameServer(options: { host: string; port: number }): Promis
 function snapshotPlayers(room: Room): PlayerState[] {
   const states: PlayerState[] = [];
   for (const player of room.players.values()) {
+    const actor = room.sim.actors.find((item) => item.id === player.id);
+    if (!actor) continue;
     states.push({
       id: player.id,
-      x: round3(player.x),
-      z: round3(player.z),
-      yaw: round3(player.yaw),
+      x: round3(actor.x),
+      z: round3(actor.z),
+      yaw: round3(actor.yaw),
       color: player.color,
       skill: player.skill,
+      role: actor.role,
+      cd: actor.cd,
     });
   }
   return states;
+}
+
+function worldFields(room: Room): {
+  tiles: ReturnType<typeof encodeTiles>;
+  boss: BossView;
+  fx: FxEvent[];
+  shake: boolean;
+} {
+  const boss = room.sim.boss;
+  const windup = boss.telegraph
+    ? {
+        x: round3(boss.telegraph.x),
+        z: round3(boss.telegraph.z),
+        r: BOSS_STRIKE_RADIUS,
+        phase: boss.telegraph.struck ? ("strike" as const) : ("windup" as const),
+      }
+    : null;
+  return {
+    tiles: encodeTiles(room.sim.cells),
+    boss: {
+      x: round3(boss.x),
+      z: round3(boss.z),
+      yaw: round3(boss.yaw),
+      hp: boss.hp,
+      maxHp: boss.maxHp,
+      alive: boss.alive,
+      flash: boss.flashUntil >= room.sim.tick,
+      windup,
+    },
+    fx: room.fx,
+    shake: room.shake,
+  };
 }
 
 function round3(value: number): number {
@@ -339,12 +405,16 @@ function parseClientMessage(data: RawData): ClientMessage | null {
   if (kind === "join") {
     const room = (value as { room?: unknown }).room;
     const resume = (value as { resume?: unknown }).resume;
+    const role = (value as { role?: unknown }).role;
     if (room !== undefined && typeof room !== "string") return null;
     if (resume !== undefined && typeof resume !== "string") return null;
+    if (role !== undefined && typeof role !== "string") return null;
+    const parsedRole = typeof role === "string" ? parseRole(role) : undefined;
     return {
       t: "join",
       ...(typeof room === "string" ? { room } : {}),
       ...(typeof resume === "string" ? { resume } : {}),
+      ...(parsedRole ? { role: parsedRole } : {}),
     };
   }
   if (kind === "input") {
@@ -360,6 +430,11 @@ function parseClientMessage(data: RawData): ClientMessage | null {
     return { t: "skill", slot };
   }
   return null;
+}
+
+function parseRole(value: string): Role | undefined {
+  if (value === "shatter" || value === "ember" || value === "builder") return value;
+  return undefined;
 }
 
 function send(ws: WebSocket, message: ServerMessage): void {

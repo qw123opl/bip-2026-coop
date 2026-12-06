@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { WebSocket } from "ws";
+import { startGameServer } from "../src/server.ts";
 import {
   BOSS_HP,
   BOSS_RESPAWN,
@@ -17,6 +19,7 @@ import {
   simulateTick,
   type Actor,
   type Cell,
+  type ServerMessage,
   type SimState,
   type TickCommand,
 } from "@bip/shared";
@@ -154,6 +157,62 @@ test("repeated shatter brings the boss to 0, then it respawns at full hp", () =>
   assert.equal(state.boss.hp, BOSS_HP);
 });
 
+test("shatter skill shows a pit tile to the other client", { timeout: 15_000 }, async () => {
+  const server = await startGameServer({ host: "127.0.0.1", port: 0 });
+  const sockets: WebSocket[] = [];
+  try {
+    const a = await openSocket(server.port);
+    const b = await openSocket(server.port);
+    sockets.push(a, b);
+    const seenA = collect(a);
+    const seenB = collect(b);
+    a.send(JSON.stringify({ t: "join", room: "TERRAIN", role: "shatter" }));
+    const welcomeA = await waitFor(
+      () => seenA.find((message) => message.t === "welcome"),
+      2000,
+      "welcome A",
+    );
+    if (welcomeA.t !== "welcome") throw new Error("expected welcome");
+    assert.equal(welcomeA.players.find((player) => player.id === welcomeA.id)?.role, "shatter");
+    b.send(JSON.stringify({ t: "join", room: "TERRAIN" }));
+    await waitFor(() => seenB.find((message) => message.t === "welcome"), 2000, "welcome B");
+    a.send(JSON.stringify({ t: "input", seq: 1, x: 1, z: 0 }));
+    a.send(JSON.stringify({ t: "skill", slot: 1 }));
+    const snap = await waitFor(() => {
+      for (let i = seenB.length - 1; i >= 0; i -= 1) {
+        const message = seenB[i];
+        if (!message || message.t !== "snapshot") continue;
+        if (message.tiles.length === 256 && message.tiles.includes(1)) return message;
+      }
+      return undefined;
+    }, 2000, "pit tile");
+    if (snap.t !== "snapshot") throw new Error("expected snapshot");
+    assert.equal(snap.tiles.length, 256);
+    assert.equal(snap.tiles.includes(1), true);
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    await server.close();
+  }
+});
+
+test("a builder join keeps that role on the welcome", { timeout: 15_000 }, async () => {
+  const server = await startGameServer({ host: "127.0.0.1", port: 0 });
+  const sockets: WebSocket[] = [];
+  try {
+    const ws = await openSocket(server.port);
+    sockets.push(ws);
+    const seen = collect(ws);
+    ws.send(JSON.stringify({ t: "join", room: "TERRAIN", role: "builder" }));
+    const welcome = await waitFor(() => seen.find((message) => message.t === "welcome"), 2000, "builder welcome");
+    if (welcome.t !== "welcome") throw new Error("expected welcome");
+    assert.equal(welcome.players.find((player) => player.id === welcome.id)?.role, "builder");
+    assert.equal(welcome.tiles.length, 256);
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    await server.close();
+  }
+});
+
 test("ember fire and a builder wall each reduce boss hp by their constants", () => {
   let ember = createMatch();
   ember = addActor(ember, actor("e", BOSS_SPAWN_X, BOSS_SPAWN_Z - 1, FACE_Z, "ember"));
@@ -212,6 +271,32 @@ function actorById(state: SimState, id: string): Actor {
   const found = state.actors.find((actor) => actor.id === id);
   if (!found) throw new Error(`missing actor ${id}`);
   return found;
+}
+
+function openSocket(port: number): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    ws.once("open", () => resolve(ws));
+    ws.once("error", reject);
+  });
+}
+
+function collect(ws: WebSocket): ServerMessage[] {
+  const messages: ServerMessage[] = [];
+  ws.on("message", (data) => {
+    messages.push(JSON.parse(data.toString()) as ServerMessage);
+  });
+  return messages;
+}
+
+async function waitFor<T>(read: () => T | undefined, timeoutMs: number, label: string): Promise<T> {
+  const started = Date.now();
+  for (;;) {
+    const value = read();
+    if (value !== undefined) return value;
+    if (Date.now() - started > timeoutMs) throw new Error(`timed out waiting for ${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
 }
 
 function frontOfBoss(state: SimState, cast: boolean): TickCommand {
