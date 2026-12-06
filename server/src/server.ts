@@ -62,7 +62,6 @@ export type RunningServer = {
 
 export function startGameServer(options: { host: string; port: number }): Promise<RunningServer> {
   const rooms = new Map<string, Room>();
-  const pendingRemoves = new Set<ReturnType<typeof setTimeout>>();
   let stopped = false;
 
   const httpServer = createServer((req, res) => handleHttp(req, res));
@@ -94,7 +93,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
 
     ws.on("close", () => {
       if (stopped || !player || player.ws !== ws) return;
-      scheduleRemove(player, ws);
+      scheduleRemove(player);
     });
   });
 
@@ -205,26 +204,21 @@ export function startGameServer(options: { host: string; port: number }): Promis
     }
   }
 
-  function scheduleRemove(player: Player, ws: WebSocket): void {
+  function scheduleRemove(player: Player): void {
     cancelRemove(player);
-    const timer = setTimeout(() => {
-      pendingRemoves.delete(timer);
+    player.disconnectTimer = setTimeout(() => {
       player.disconnectTimer = null;
-      if (player.ws === ws) removePlayer(player);
+      removePlayer(player);
     }, RESUME_GRACE_MS);
-    player.disconnectTimer = timer;
-    pendingRemoves.add(timer);
   }
 
   function cancelRemove(player: Player): void {
     if (!player.disconnectTimer) return;
     clearTimeout(player.disconnectTimer);
-    pendingRemoves.delete(player.disconnectTimer);
     player.disconnectTimer = null;
   }
 
   function removePlayer(player: Player): void {
-    cancelRemove(player);
     const room = rooms.get(player.roomCode);
     if (!room) return;
     const current = room.players.get(player.id);
@@ -274,8 +268,9 @@ export function startGameServer(options: { host: string; port: number }): Promis
         port,
         close: () => {
           stopped = true;
-          for (const pending of pendingRemoves) clearTimeout(pending);
-          pendingRemoves.clear();
+          for (const room of rooms.values()) {
+            for (const player of room.players.values()) cancelRemove(player);
+          }
           return closeServer(timer, wss, httpServer);
         },
       });
