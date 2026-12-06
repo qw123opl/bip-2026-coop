@@ -117,6 +117,113 @@ test("a fifth player is rejected and a solo player can join", { timeout: 15_000 
   }
 });
 
+test("a public player id cannot take over a connection", { timeout: 15_000 }, async () => {
+  const server = await startGameServer({ host: "127.0.0.1", port: 0 });
+  const sockets: WebSocket[] = [];
+  try {
+    const room = "RESUME1";
+    const owner = await openSocket(server.port);
+    sockets.push(owner);
+    const seenOwner = collect(owner);
+    owner.send(JSON.stringify({ t: "join", room }));
+    const welcome = await waitFor(
+      () => seenOwner.find((message): message is Extract<ServerMessage, { t: "welcome" }> => message.t === "welcome"),
+      2000,
+      "owner welcome",
+    );
+    assert.match(welcome.token, /^[0-9a-f]{64}$/);
+    assert.equal(JSON.stringify(welcome.players).includes(welcome.token), false);
+
+    const watcher = await openSocket(server.port);
+    sockets.push(watcher);
+    const seenWatcher = collect(watcher);
+    watcher.send(JSON.stringify({ t: "join", room }));
+    await waitFor(
+      () => seenWatcher.find((message) => message.t === "welcome"),
+      2000,
+      "watcher welcome",
+    );
+
+    for (let i = 0; i < 2; i += 1) {
+      const extra = await join(server, sockets, room);
+      assert.equal(extra.players.length, i + 3);
+    }
+
+    const thief = await openSocket(server.port);
+    sockets.push(thief);
+    const seenThief = collect(thief);
+    thief.send(JSON.stringify({ t: "join", room, resume: welcome.id }));
+    const rejected = await waitFor(
+      () => seenThief.find((message): message is Extract<ServerMessage, { t: "reject" }> => message.t === "reject"),
+      2000,
+      "thief rejected",
+    );
+    assert.equal(rejected.reason, "full");
+    assert.equal(JSON.stringify(seenWatcher).includes(welcome.token), false);
+
+    const resumed = await openSocket(server.port);
+    sockets.push(resumed);
+    const seenResumed = collect(resumed);
+    resumed.send(JSON.stringify({ t: "join", room, resume: welcome.token }));
+    const again = await waitFor(
+      () => seenResumed.find((message): message is Extract<ServerMessage, { t: "welcome" }> => message.t === "welcome"),
+      2000,
+      "resume welcome",
+    );
+    assert.equal(again.id, welcome.id);
+    assert.equal(again.players.length, 4);
+    assert.equal(JSON.stringify(again.players).includes(again.token), false);
+    const stillThere = await waitFor(() => latestPlayer(seenWatcher, welcome.id), 2000, "owner still listed");
+    assert.equal(stillThere.id, welcome.id);
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    await server.close();
+  }
+});
+
+test("burst input cannot outrun the server tick", { timeout: 15_000 }, async () => {
+  const server = await startGameServer({ host: "127.0.0.1", port: 0 });
+  const sockets: WebSocket[] = [];
+  const timers: ReturnType<typeof setInterval>[] = [];
+  try {
+    const ws = await openSocket(server.port);
+    sockets.push(ws);
+    const seen = collect(ws);
+    ws.send(JSON.stringify({ t: "join", room: "SPEED1" }));
+    const welcome = await waitFor(
+      () => seen.find((message): message is Extract<ServerMessage, { t: "welcome" }> => message.t === "welcome"),
+      2000,
+      "speed welcome",
+    );
+    const startX = playerById(welcome.players, welcome.id)?.x;
+    assert.equal(typeof startX, "number");
+    const started = Date.now();
+    let seq = 1;
+    for (let i = 0; i < 30; i += 1) {
+      ws.send(JSON.stringify({ t: "input", seq, x: 1, z: 0 }));
+      seq += 1;
+    }
+    timers.push(
+      setInterval(() => {
+        ws.send(JSON.stringify({ t: "input", seq, x: 1, z: 0 }));
+        seq += 1;
+      }, 16),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    clearTimers(timers);
+    const latest = await waitFor(() => latestPlayer(seen, welcome.id), 2000, "speed position");
+    const elapsed = (Date.now() - started) / 1000;
+    const delta = latest.x - (startX ?? 0);
+    const ceiling = MOVE_SPEED * (elapsed + TICK_DT * 2);
+    assert.ok(delta < ceiling, `moved ${delta} in ${elapsed}s, ceiling ${ceiling}`);
+    assert.ok(delta > MOVE_SPEED * 0.15, `expected movement, got ${delta}`);
+  } finally {
+    clearTimers(timers);
+    for (const socket of sockets) socket.terminate();
+    await server.close();
+  }
+});
+
 async function join(
   server: RunningServer,
   sockets: WebSocket[],

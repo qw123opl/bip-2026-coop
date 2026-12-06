@@ -8,7 +8,7 @@ import {
 import type { Move } from "./input.ts";
 
 const INTERP_MS = 100;
-const RESUME_KEY = "bip-player-id";
+const RESUME_KEY = "bip-resume-token";
 const FLASH_MS = 380;
 
 export type RenderPlayer = {
@@ -104,7 +104,7 @@ export function createNet(options: {
       }
       if (message.t === "welcome") {
         myId = message.id;
-        writeResume(message.id);
+        writeResume(message.token);
         roomCode = message.room;
         seq = message.ack;
         pending.length = 0;
@@ -338,9 +338,9 @@ function readResume(): string | null {
   }
 }
 
-function writeResume(id: string): void {
+function writeResume(token: string): void {
   try {
-    sessionStorage.setItem(RESUME_KEY, id);
+    sessionStorage.setItem(RESUME_KEY, token);
   } catch {
     // Private mode can block storage. Rejoin still works, as a new player.
   }

@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { randomInt, randomUUID } from "node:crypto";
+import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import {
   MAX_PLAYERS,
@@ -15,7 +15,6 @@ import {
 
 const ROOM_PATTERN = /^[A-Za-z0-9]{2,8}$/;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-const MAX_COMMANDS_PER_TICK = 10;
 const MAX_INPUTS_PER_SEC = 60;
 
 const SPAWNS: ReadonlyArray<{ x: number; z: number }> = [
@@ -29,6 +28,8 @@ type Command = { seq: number; x: number; z: number };
 
 type Player = {
   id: string;
+  /** Unguessable reconnect secret. Not included in shared snapshots. */
+  token: string;
   ws: WebSocket;
   roomCode: string;
   x: number;
@@ -103,7 +104,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
     const room = getOrCreateRoom(code);
     const resume = sanitizeResume(msg.resume);
     if (resume) {
-      const existing = room.players.get(resume);
+      const existing = findByToken(room, resume);
       if (existing) {
         const previous = existing.ws;
         existing.ws = ws;
@@ -122,6 +123,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
     const spawn = SPAWNS[room.players.size] ?? SPAWNS[0];
     const created: Player = {
       id: randomUUID(),
+      token: randomBytes(32).toString("hex"),
       ws,
       roomCode: room.code,
       x: spawn.x,
@@ -172,16 +174,14 @@ export function startGameServer(options: { host: string; port: number }): Promis
     for (const room of rooms.values()) {
       room.tick += 1;
       for (const player of room.players.values()) {
-        let budget = MAX_COMMANDS_PER_TICK;
-        while (player.queue.length > 0 && budget > 0) {
-          const command = player.queue.shift();
-          if (!command) break;
+        const command = player.queue[player.queue.length - 1];
+        player.queue.length = 0;
+        if (command) {
           const next = stepMovement(player.x, player.z, player.yaw, command.x, command.z);
           player.x = next.x;
           player.z = next.z;
           player.yaw = next.yaw;
           player.seq = command.seq;
-          budget -= 1;
         }
         if (player.skill !== 0 && room.tick >= player.skillUntil) player.skill = 0;
       }
@@ -230,6 +230,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
     send(player.ws, {
       t: "welcome",
       id: player.id,
+      token: player.token,
       room: room.code,
       tick: room.tick,
       ack: player.seq,
@@ -281,6 +282,13 @@ function sanitizeResume(resume: string | undefined): string | undefined {
   if (!resume) return undefined;
   if (resume.length > 80 || !/^[\w-]+$/.test(resume)) return undefined;
   return resume;
+}
+
+function findByToken(room: Room, token: string): Player | undefined {
+  for (const player of room.players.values()) {
+    if (player.token === token) return player;
+  }
+  return undefined;
 }
 
 function allocColor(room: Room): number {

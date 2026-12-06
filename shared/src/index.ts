@@ -31,6 +31,8 @@ export type ServerMessage =
   | {
       t: "welcome";
       id: string;
+      /** Secret reconnect credential. Never copied into snapshots. */
+      token: string;
       room: string;
       tick: number;
       ack: number;
@@ -53,8 +55,8 @@ export function clamp(value: number, min: number, max: number): number {
 }
 
 /**
- * One movement step. Each input command advances exactly one step on both
- * the server and the predicting client, so reconciliation stays aligned.
+ * One movement step of `dt` seconds. The server applies this at most once
+ * per tick, so extra input commands cannot buy extra simulation time.
  */
 export function stepMovement(
   x: number,
