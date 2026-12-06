@@ -24,7 +24,7 @@ The covered code is `handleJoin`, `scheduleRemove`, `cancelRemove`, and `removeP
 
 If those functions changed after the sync commit below, the model may be stale. Do not move the sync commit forward until you have read the new functions and confirmed the four actions still match them.
 
-Sync commit: `SYNC_COMMIT`
+Sync commit: `ce3cdda7b5969fdd78ee2b370c3653bf93a97fa7`
 
 ## Run
 
