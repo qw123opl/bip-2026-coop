@@ -16,6 +16,7 @@ import {
 const ROOM_PATTERN = /^[A-Za-z0-9]{2,8}$/;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const MAX_INPUTS_PER_SEC = 60;
+export const RESUME_GRACE_MS = 5_000;
 
 const SPAWNS: ReadonlyArray<{ x: number; z: number }> = [
   { x: -1.15, z: 0.35 },
@@ -45,6 +46,7 @@ type Player = {
   skillUntil: number;
   inputsInWindow: number;
   windowStarted: number;
+  disconnectTimer: ReturnType<typeof setTimeout> | null;
 };
 
 type Room = {
@@ -60,6 +62,8 @@ export type RunningServer = {
 
 export function startGameServer(options: { host: string; port: number }): Promise<RunningServer> {
   const rooms = new Map<string, Room>();
+  const pendingRemoves = new Set<ReturnType<typeof setTimeout>>();
+  let stopped = false;
 
   const httpServer = createServer((req, res) => handleHttp(req, res));
   const wss = new WebSocketServer({
@@ -89,7 +93,8 @@ export function startGameServer(options: { host: string; port: number }): Promis
     });
 
     ws.on("close", () => {
-      if (player && player.ws === ws) removePlayer(player);
+      if (stopped || !player || player.ws !== ws) return;
+      scheduleRemove(player, ws);
     });
   });
 
@@ -106,6 +111,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
     if (resume) {
       const existing = findByToken(room, resume);
       if (existing) {
+        cancelRemove(existing);
         const previous = existing.ws;
         existing.ws = ws;
         existing.queue.length = 0;
@@ -137,6 +143,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
       skillUntil: 0,
       inputsInWindow: 0,
       windowStarted: Date.now(),
+      disconnectTimer: null,
     };
     room.players.set(created.id, created);
     sendWelcome(created, room);
@@ -198,7 +205,26 @@ export function startGameServer(options: { host: string; port: number }): Promis
     }
   }
 
+  function scheduleRemove(player: Player, ws: WebSocket): void {
+    cancelRemove(player);
+    const timer = setTimeout(() => {
+      pendingRemoves.delete(timer);
+      player.disconnectTimer = null;
+      if (player.ws === ws) removePlayer(player);
+    }, RESUME_GRACE_MS);
+    player.disconnectTimer = timer;
+    pendingRemoves.add(timer);
+  }
+
+  function cancelRemove(player: Player): void {
+    if (!player.disconnectTimer) return;
+    clearTimeout(player.disconnectTimer);
+    pendingRemoves.delete(player.disconnectTimer);
+    player.disconnectTimer = null;
+  }
+
   function removePlayer(player: Player): void {
+    cancelRemove(player);
     const room = rooms.get(player.roomCode);
     if (!room) return;
     const current = room.players.get(player.id);
@@ -246,7 +272,12 @@ export function startGameServer(options: { host: string; port: number }): Promis
       const port = typeof address === "object" && address ? address.port : options.port;
       resolve({
         port,
-        close: () => closeServer(timer, wss, httpServer),
+        close: () => {
+          stopped = true;
+          for (const pending of pendingRemoves) clearTimeout(pending);
+          pendingRemoves.clear();
+          return closeServer(timer, wss, httpServer);
+        },
       });
     });
   });
