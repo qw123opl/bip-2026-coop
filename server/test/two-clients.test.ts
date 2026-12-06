@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { WebSocket } from "ws";
 import { MOVE_SPEED, TICK_DT, type PlayerState, type ServerMessage } from "@bip/shared";
-import { startGameServer, type RunningServer } from "../src/server.ts";
+import { RESUME_GRACE_MS, startGameServer, type RunningServer } from "../src/server.ts";
 
 test("two clients see each other's position updates", { timeout: 15_000 }, async () => {
   const server = await startGameServer({ host: "127.0.0.1", port: 0 });
@@ -181,6 +181,163 @@ test("a public player id cannot take over a connection", { timeout: 15_000 }, as
   }
 });
 
+test("flooded input stays within 6.5 units plus three ticks", { timeout: 15_000 }, async () => {
+  const server = await startGameServer({ host: "127.0.0.1", port: 0 });
+  const sockets: WebSocket[] = [];
+  const timers: ReturnType<typeof setInterval>[] = [];
+  try {
+    const ws = await openSocket(server.port);
+    sockets.push(ws);
+    const seen = collectStamped(ws);
+    ws.send(JSON.stringify({ t: "join", room: "SPEED2" }));
+    const welcome = await waitFor(() => {
+      const entry = seen.find((item) => item.message.t === "welcome");
+      return entry?.message.t === "welcome" ? entry.message : undefined;
+    }, 2000, "flood welcome");
+    const self = playerById(welcome.players, welcome.id);
+    assert.ok(self, "welcome includes self");
+
+    let seq = 1;
+    let sent = 0;
+    const floodStarted = Date.now();
+    const sendMove = () => {
+      ws.send(JSON.stringify({ t: "input", seq, x: 1, z: 0 }));
+      seq += 1;
+      sent += 1;
+    };
+    timers.push(setInterval(sendMove, 8));
+
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    clearTimers(timers);
+
+    const samples = seen.flatMap((entry) => {
+      if (entry.at < floodStarted) return [];
+      if (entry.message.t !== "snapshot" && entry.message.t !== "welcome") return [];
+      const player = playerById(entry.message.players, welcome.id);
+      if (!player) return [];
+      return [{ at: entry.at, tick: entry.message.tick, x: player.x }];
+    });
+    const origin = samples[0];
+    assert.ok(origin, "snapshot after the flood started");
+    const end = samples.find((sample) => sample.at >= origin.at + 1000);
+    assert.ok(end, "snapshot at least one second later");
+    const elapsed = (end.at - origin.at) / 1000;
+    const delta = end.x - origin.x;
+    const perSecond = delta / elapsed;
+    const ceiling = MOVE_SPEED + MOVE_SPEED * TICK_DT * 3;
+    assert.ok(elapsed < 1.2, `window ${elapsed}s is not about one second`);
+    assert.ok(sent > 60, `client sent ${sent} inputs, need more than 60`);
+    assert.ok(delta > MOVE_SPEED * 0.3, `expected real travel, got ${delta}`);
+    assert.ok(
+      delta <= ceiling,
+      `moved ${delta} in ${elapsed}s (${perSecond.toFixed(3)} u/s, ticks ${origin.tick}->${end.tick}), ceiling ${ceiling}`,
+    );
+  } finally {
+    clearTimers(timers);
+    for (const socket of sockets) socket.terminate();
+    await server.close();
+  }
+});
+
+test("a dropped player resumes the same body", { timeout: 15_000 }, async () => {
+  const server = await startGameServer({ host: "127.0.0.1", port: 0 });
+  const sockets: WebSocket[] = [];
+  try {
+    const room = "DROP1";
+    const ws = await openSocket(server.port);
+    sockets.push(ws);
+    const seen = collect(ws);
+    ws.send(JSON.stringify({ t: "join", room }));
+    const welcome = await waitFor(
+      () => seen.find((message): message is Extract<ServerMessage, { t: "welcome" }> => message.t === "welcome"),
+      2000,
+      "drop welcome",
+    );
+    for (let seq = 1; seq <= 20; seq += 1) {
+      ws.send(JSON.stringify({ t: "input", seq, x: 1, z: 0 }));
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    const moved = await waitFor(() => latestPlayer(seen, welcome.id), 2000, "moved before drop");
+    assert.ok(moved.x > welcome.players[0]?.x, "player left the spawn before dropping");
+    const parkedX = moved.x;
+    ws.close();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    const again = await openSocket(server.port);
+    sockets.push(again);
+    const seenAgain = collect(again);
+    again.send(JSON.stringify({ t: "join", room, resume: welcome.token }));
+    const resumed = await waitFor(
+      () => seenAgain.find((message): message is Extract<ServerMessage, { t: "welcome" }> => message.t === "welcome"),
+      2000,
+      "resume after drop",
+    );
+    const body = playerById(resumed.players, welcome.id);
+    assert.equal(resumed.id, welcome.id);
+    assert.ok(body, "resumed welcome includes the same id");
+    assert.ok(Math.abs(body.x - parkedX) < 0.4, `position held (${body.x} vs ${parkedX})`);
+    assert.equal(resumed.players.length, 1);
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    await server.close();
+  }
+});
+
+test("a dropped seat stays taken until the grace ends", { timeout: 20_000 }, async () => {
+  const server = await startGameServer({ host: "127.0.0.1", port: 0 });
+  const sockets: WebSocket[] = [];
+  try {
+    const room = "HOLD1";
+    const owners = [];
+    for (let i = 0; i < 4; i += 1) owners.push(await join(server, sockets, room));
+    const owner = owners[0];
+    assert.ok(owner);
+    sockets[0]?.close();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    const stranger = await openSocket(server.port);
+    sockets.push(stranger);
+    const seenStranger = collect(stranger);
+    stranger.send(JSON.stringify({ t: "join", room }));
+    const rejected = await waitFor(
+      () => seenStranger.find((message): message is Extract<ServerMessage, { t: "reject" }> => message.t === "reject"),
+      2000,
+      "seat held",
+    );
+    assert.equal(rejected.reason, "full");
+
+    const again = await openSocket(server.port);
+    sockets.push(again);
+    const seenAgain = collect(again);
+    again.send(JSON.stringify({ t: "join", room, resume: owner.token }));
+    const resumed = await waitFor(
+      () => seenAgain.find((message): message is Extract<ServerMessage, { t: "welcome" }> => message.t === "welcome"),
+      2000,
+      "owner reclaims full room",
+    );
+    assert.equal(resumed.id, owner.id);
+    assert.equal(resumed.players.length, 4);
+
+    for (const socket of sockets) socket.close();
+    await new Promise((resolve) => setTimeout(resolve, RESUME_GRACE_MS + 400));
+    const fresh = await openSocket(server.port);
+    sockets.push(fresh);
+    const seenFresh = collect(fresh);
+    fresh.send(JSON.stringify({ t: "join", room }));
+    const created = await waitFor(
+      () => seenFresh.find((message): message is Extract<ServerMessage, { t: "welcome" }> => message.t === "welcome"),
+      2000,
+      "room after grace",
+    );
+    assert.equal(created.players.length, 1);
+    assert.equal(created.players.some((player) => player.id === owner.id), false);
+    assert.ok(created.tick < 5, `empty room kept ticking (${created.tick})`);
+  } finally {
+    for (const socket of sockets) socket.terminate();
+    await server.close();
+  }
+});
+
 test("burst input cannot outrun the server tick", { timeout: 15_000 }, async () => {
   const server = await startGameServer({ host: "127.0.0.1", port: 0 });
   const sockets: WebSocket[] = [];
@@ -253,6 +410,14 @@ function collect(ws: WebSocket): ServerMessage[] {
   const messages: ServerMessage[] = [];
   ws.on("message", (data) => {
     messages.push(JSON.parse(data.toString()) as ServerMessage);
+  });
+  return messages;
+}
+
+function collectStamped(ws: WebSocket): Array<{ at: number; message: ServerMessage }> {
+  const messages: Array<{ at: number; message: ServerMessage }> = [];
+  ws.on("message", (data) => {
+    messages.push({ at: Date.now(), message: JSON.parse(data.toString()) as ServerMessage });
   });
   return messages;
 }
