@@ -3,10 +3,15 @@ import test from "node:test";
 import { WebSocket } from "ws";
 import { startGameServer } from "../src/server.ts";
 import {
+  BOSS_ATTACK_PERIOD,
   BOSS_HP,
+  BOSS_RADIUS,
   BOSS_RESPAWN,
   BOSS_SPAWN_X,
   BOSS_SPAWN_Z,
+  BOSS_WINDUP,
+  PLAYER_RADIUS,
+  PLAYER_STRIKE_DAMAGE,
   FIRE_DAMAGE,
   GRID_ORIGIN,
   GRID_SIZE,
@@ -211,6 +216,33 @@ test("a builder join keeps that role on the welcome", { timeout: 15_000 }, async
     for (const socket of sockets) socket.terminate();
     await server.close();
   }
+});
+
+test("the boss stops short of the player, who can still walk away", () => {
+  let state = createMatch();
+  state = addActor(state, actor("a", BOSS_SPAWN_X, BOSS_SPAWN_Z + 3, FACE_Z, "shatter"));
+  for (let i = 0; i < 180; i += 1) state = step(state, [cmd("a", 0, 0, false)]);
+  const parked = actorById(state, "a");
+  const gap = Math.hypot(parked.x - state.boss.x, parked.z - state.boss.z);
+  assert.ok(gap > PLAYER_RADIUS + BOSS_RADIUS, `boss pinned the player (${gap})`);
+  for (let i = 0; i < 20; i += 1) state = step(state, [cmd("a", 0, 1, false)]);
+  assert.ok(actorById(state, "a").z > parked.z + 0.5, "player could not leave the boss");
+});
+
+test("the boss telegraphs before the strike hits", () => {
+  let state = createMatch();
+  state = addActor(state, actor("a", BOSS_SPAWN_X, BOSS_SPAWN_Z + 2, FACE_Z, "shatter"));
+  let sawWindup = false;
+  let hit = false;
+  for (let i = 0; i < BOSS_ATTACK_PERIOD + BOSS_WINDUP + 5 && !hit; i += 1) {
+    const result = simulateTick(state, [cmd("a", 0, 0, false)]);
+    state = result.state;
+    const mark = state.boss.telegraph;
+    if (mark && !mark.struck) sawWindup = true;
+    if (result.fx.some((event) => event.amount === PLAYER_STRIKE_DAMAGE)) hit = true;
+  }
+  assert.equal(sawWindup, true);
+  assert.equal(hit, true);
 });
 
 test("ember fire and a builder wall each reduce boss hp by their constants", () => {

@@ -324,15 +324,18 @@ function stepBoss(state: SimState): { fx: FxEvent[]; shake: boolean } {
     const dx = nearest.x - boss.x;
     const dz = nearest.z - boss.z;
     const dist = Math.hypot(dx, dz);
-    if (dist > 0.001) {
-      const step = BOSS_SPEED * TICK_DT;
-      const scale = Math.min(1, step / dist);
+    const hold = PLAYER_RADIUS + BOSS_RADIUS + 0.08;
+    if (dist > hold) {
+      const step = Math.min(BOSS_SPEED * TICK_DT, dist - hold);
+      const scale = step / dist;
       const mx = dx * scale;
       const mz = dz * scale;
       boss.yaw = Math.atan2(mx, mz);
       const moved = slide(boss.x, boss.z, mx, mz, bossProbe(state));
       boss.x = moved.x;
       boss.z = moved.z;
+    } else if (dist > 0.001) {
+      boss.yaw = Math.atan2(dx, dz);
     }
   }
 

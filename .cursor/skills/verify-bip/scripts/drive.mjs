@@ -116,43 +116,23 @@ async function launchChrome() {
 }
 
 async function settleRole(send, sessionId) {
-  await waitFor(async () => {
-    const ready = await evaluate(
+  const started = Date.now();
+  for (;;) {
+    const visible = await evaluate(
       send,
       sessionId,
-      `!!(document.querySelector("#role-picker") || document.querySelector("#stick"))`,
+      `(() => {
+        const el = document.querySelector("#role-picker");
+        if (!el || el.hidden) return false;
+        const style = getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden" && el.getClientRects().length > 0;
+      })()`,
     );
-    return ready ? true : null;
-  });
-  const visible = await evaluate(
-    send,
-    sessionId,
-    `(() => {
-      const el = document.querySelector("#role-picker");
-      if (!el || el.hidden) return false;
-      const style = getComputedStyle(el);
-      return style.display !== "none" && style.visibility !== "hidden" && el.getClientRects().length > 0;
-    })()`,
-  );
-  if (!visible) return;
-  const point = await evaluate(
-    send,
-    sessionId,
-    `(() => {
-      const rect = document.querySelector("#role-shatter").getBoundingClientRect();
-      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-    })()`,
-  );
-  await send(
-    "Input.dispatchMouseEvent",
-    { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1 },
-    sessionId,
-  );
-  await send(
-    "Input.dispatchMouseEvent",
-    { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1 },
-    sessionId,
-  );
+    if (!visible) return;
+    await evaluate(send, sessionId, `document.querySelector("#role-shatter")?.click()`);
+    if (Date.now() - started > 8000) throw new Error("role picker stayed open");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
 }
 
 async function openPage(send, url) {
