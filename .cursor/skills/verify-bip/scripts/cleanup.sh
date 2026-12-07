@@ -19,5 +19,8 @@ stop_pid() {
 }
 
 stop_pid "$RUN/chrome.pid"
+stop_pid "$RUN/preview.pid"
+stop_pid "$RUN/cloudflared.pid"
+stop_pid "$RUN/playtest-server.pid"
 stop_pid "$RUN/server.pid"
 echo "cleaned processes. evidence remains in $RUN/evidence"
