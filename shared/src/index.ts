@@ -10,6 +10,28 @@ export {
   clamp,
   stepMovement,
 } from "./move";
+export { GRID_ORIGIN, GRID_SIZE } from "./grid";
+export {
+  AIM_CANCEL,
+  AIM_RANGE,
+  CAST_WINDUP_TICKS,
+  HITSTOP_MS,
+  IMPACT,
+  MINION_ATTACK_PERIOD,
+  MINION_ATTACK_RANGE,
+  MINION_FLASH_TICKS,
+  MINION_STRIKE_DAMAGE,
+  MINION_STRIKE_RADIUS,
+  MINION_TELEGRAPH_TICKS,
+  PARTICLE_CAP,
+  SHAKE,
+  circleHits,
+  clampAim,
+  planCast,
+  type AimPoint,
+  type CastPlan,
+  type Impact,
+} from "./combat";
 export {
   BOSS_HP,
   BOSS_RADIUS,
@@ -23,8 +45,6 @@ export {
   PLAYER_STRIKE_DAMAGE,
   FIRE_DAMAGE,
   FIRE_LIFE,
-  GRID_ORIGIN,
-  GRID_SIZE,
   SHATTER_DAMAGE,
   SKILL_COOLDOWN,
   BOSS_PIT_DAMAGE,
@@ -50,7 +70,9 @@ export {
   type Cooldowns,
   type Fire,
   type Minion,
+  type ScheduledCast,
   type SimState,
+  type Telegraph,
   type TickCommand,
   type TickResult,
 } from "./sim";

@@ -1,7 +1,7 @@
+import type { AimPoint } from "./combat";
+import { GRID_ORIGIN, GRID_SIZE, cellCenter, cellIndexAt, inGrid } from "./grid";
 import { PLAYER_RADIUS, TICK_DT, stepMovement } from "./move";
 
-export const GRID_SIZE = 16;
-export const GRID_ORIGIN = -8;
 export const FIRE_LIFE = 75;
 export const FIRE_SPREAD_AGE = 12;
 export const FIRE_SPREAD_RANGE = 3;
@@ -51,6 +51,9 @@ export type Actor = { id: string; x: number; z: number; yaw: number; role: Role;
 
 export type MinionSlide = { vx: number; vz: number; ticks: number };
 
+/** A strike circle locked at windup start and tested against positions at strikeAt. */
+export type Telegraph = { x: number; z: number; radius: number; strikeAt: number; struck: boolean };
+
 export type Minion = {
   id: number;
   x: number;
@@ -59,6 +62,9 @@ export type Minion = {
   alive: boolean;
   respawnAt: number;
   slide: MinionSlide | null;
+  nextAttackAt: number;
+  telegraph: Telegraph | null;
+  flashUntil: number;
 };
 
 export type Boss = {
@@ -71,12 +77,29 @@ export type Boss = {
   respawnAt: number;
   flashUntil: number;
   nextAttackAt: number;
-  telegraph: null | { x: number; z: number; radius: number; strikeAt: number; struck: boolean };
+  telegraph: Telegraph | null;
 };
 
-export type SimState = { tick: number; cells: Cell[]; actors: Actor[]; minions: Minion[]; boss: Boss };
+/** Cells are fixed when the cast is scheduled. Caster movement during the windup does not retarget. */
+export type ScheduledCast = {
+  actorId: string;
+  role: Role;
+  aimX: number;
+  aimZ: number;
+  cells: number[];
+  resolveAt: number;
+};
 
-export type TickCommand = { id: string; moveX: number; moveZ: number; cast: boolean };
+export type SimState = {
+  tick: number;
+  cells: Cell[];
+  actors: Actor[];
+  minions: Minion[];
+  boss: Boss;
+  casts: ScheduledCast[];
+};
+
+export type TickCommand = { id: string; moveX: number; moveZ: number; cast: boolean; aim?: AimPoint | null };
 
 export type FxEvent = { x: number; z: number; amount: number; heavy: boolean; cell: number | null };
 
@@ -119,6 +142,9 @@ export function createMatch(): SimState {
       alive: true,
       respawnAt: 0,
       slide: null,
+      nextAttackAt: 0,
+      telegraph: null,
+      flashUntil: 0,
     })),
     boss: {
       x: BOSS_SPAWN_X,
@@ -132,6 +158,7 @@ export function createMatch(): SimState {
       nextAttackAt: BOSS_ATTACK_PERIOD,
       telegraph: null,
     },
+    casts: [],
   };
 }
 
@@ -807,27 +834,10 @@ function cardinal(yaw: number): { di: number; dk: number } {
   return { di: sx >= 0 ? 1 : -1, dk: 0 };
 }
 
-function cellIndexAt(x: number, z: number): number | null {
-  const i = Math.floor(x - GRID_ORIGIN);
-  const k = Math.floor(z - GRID_ORIGIN);
-  if (!inGrid(i, k)) return null;
-  return i + k * GRID_SIZE;
-}
-
-function cellCenter(index: number): { x: number; z: number } {
-  const i = index % GRID_SIZE;
-  const k = Math.floor(index / GRID_SIZE);
-  return { x: GRID_ORIGIN + i + 0.5, z: GRID_ORIGIN + k + 0.5 };
-}
-
 function manhattan(a: number, b: number): number {
   const ai = a % GRID_SIZE;
   const ak = Math.floor(a / GRID_SIZE);
   const bi = b % GRID_SIZE;
   const bk = Math.floor(b / GRID_SIZE);
   return Math.abs(ai - bi) + Math.abs(ak - bk);
-}
-
-function inGrid(i: number, k: number): boolean {
-  return i >= 0 && k >= 0 && i < GRID_SIZE && k < GRID_SIZE;
 }
