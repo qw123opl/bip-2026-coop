@@ -9,13 +9,16 @@ import {
   addActor,
   createMatch,
   encodeTiles,
+  emptyCooldowns,
   isSkillSlot,
   removeActor,
+  setActorRole,
   simulateTick,
   type BossView,
   type ClientMessage,
   type FxEvent,
   type PlayerState,
+  type MinionView,
   type Role,
   type ServerMessage,
   type SimState,
@@ -99,6 +102,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
       }
       if (msg.t === "input") applyInput(player, msg);
       else if (msg.t === "skill") applySkill(player, msg);
+      else if (msg.t === "role") applyRole(player, msg);
     });
 
     ws.on("close", () => {
@@ -160,7 +164,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
       z: spawn.z,
       yaw: Math.atan2(-spawn.x, -spawn.z),
       role: msg.role ?? "shatter",
-      cd: 0,
+      cd: emptyCooldowns(),
     });
     sendWelcome(created, room);
     return created;
@@ -182,6 +186,13 @@ export function startGameServer(options: { host: string; port: number }): Promis
     player.skill = msg.slot;
     player.skillUntil = room.sim.tick + SKILL_FLASH_TICKS;
     player.pending = msg.slot;
+  }
+
+  function applyRole(player: Player, msg: Extract<ClientMessage, { t: "role" }>): void {
+    if (!allowInput(player)) return;
+    const room = rooms.get(player.roomCode);
+    if (!room) return;
+    room.sim = setActorRole(room.sim, player.id, msg.role);
   }
 
   function allowInput(player: Player): boolean {
@@ -321,7 +332,7 @@ function snapshotPlayers(room: Room): PlayerState[] {
       color: player.color,
       skill: player.skill,
       role: actor.role,
-      cd: actor.cd,
+      cd: actor.cd[actor.role],
     });
   }
   return states;
@@ -330,6 +341,7 @@ function snapshotPlayers(room: Room): PlayerState[] {
 function worldFields(room: Room): {
   tiles: ReturnType<typeof encodeTiles>;
   boss: BossView;
+  minions: MinionView[];
   fx: FxEvent[];
   shake: boolean;
 } {
@@ -343,7 +355,15 @@ function worldFields(room: Room): {
       }
     : null;
   return {
-    tiles: encodeTiles(room.sim.cells),
+    tiles: encodeTiles(room.sim.cells, room.sim.tick),
+    minions: room.sim.minions
+      .filter((minion) => minion.alive)
+      .map((minion) => ({
+        id: minion.id,
+        x: round3(minion.x),
+        z: round3(minion.z),
+        yaw: round3(minion.yaw),
+      })),
     boss: {
       x: round3(boss.x),
       z: round3(boss.z),
@@ -428,6 +448,13 @@ function parseClientMessage(data: RawData): ClientMessage | null {
     const slot = (value as { slot?: unknown }).slot;
     if (!isSkillSlot(slot)) return null;
     return { t: "skill", slot };
+  }
+  if (kind === "role") {
+    const role = (value as { role?: unknown }).role;
+    if (typeof role !== "string") return null;
+    const parsed = parseRole(role);
+    if (!parsed) return null;
+    return { t: "role", role: parsed };
   }
   return null;
 }

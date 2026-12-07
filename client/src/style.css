@@ -135,6 +135,36 @@ body {
   transform: translate(0px, 0px);
 }
 
+#role-switch {
+  position: absolute;
+  right: calc(16px + var(--safe-right));
+  bottom: calc(92px + var(--safe-bottom));
+  display: flex;
+  gap: 6px;
+  touch-action: none;
+}
+
+#role-switch[hidden] {
+  display: none;
+}
+
+#role-switch button {
+  min-width: 52px;
+  min-height: 36px;
+  border-radius: 10px;
+  border: 2px solid rgba(255, 255, 255, 0.55);
+  background: rgba(12, 14, 22, 0.55);
+  color: white;
+  font: 700 13px/1 system-ui, sans-serif;
+  padding: 0 8px;
+  touch-action: none;
+}
+
+#role-switch button[aria-pressed="true"] {
+  background: #fff;
+  color: #171b28;
+}
+
 #skills {
   position: absolute;
   right: calc(16px + var(--safe-right));

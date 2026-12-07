@@ -32,6 +32,7 @@ let lastStatus: NetStatus = {
 const world = createWorld(view);
 const picker = document.querySelector<HTMLElement>("#role-picker");
 const skillButton = document.querySelector<HTMLButtonElement>('.skill[data-slot="1"]');
+const roleSwitch = document.querySelector<HTMLElement>("#role-switch");
 const skillLabel: Record<Role, string> = { shatter: "裂地", ember: "放火", builder: "築地" };
 let net: ReturnType<typeof createNet> | null = null;
 let input: ReturnType<typeof createInput> | null = null;
@@ -114,6 +115,7 @@ function updateHud(status: NetStatus): void {
 function begin(role: Role): void {
   if (net || !picker || !skillButton) return;
   picker.hidden = true;
+  if (roleSwitch) roleSwitch.hidden = false;
   skillButton.textContent = skillLabel[role];
   net = createNet({
     url: websocketUrl(),
@@ -128,12 +130,23 @@ function begin(role: Role): void {
       net?.skill(slot);
     },
   });
+  for (const button of roleSwitch?.querySelectorAll<HTMLButtonElement>("button") ?? []) {
+    button.addEventListener("click", () => {
+      const next = button.dataset.role;
+      if (next !== "shatter" && next !== "ember" && next !== "builder") return;
+      hideHint();
+      net?.switchRole(next);
+    });
+  }
 }
 
 function paintSkill(view: RenderFrame): void {
   if (!skillButton) return;
   skillButton.textContent =
     view.self.cd > 0 ? (Math.ceil((view.self.cd * 10) / TICK_RATE) / 10).toFixed(1) : skillLabel[view.self.role];
+  for (const button of roleSwitch?.querySelectorAll<HTMLButtonElement>("button") ?? []) {
+    button.setAttribute("aria-pressed", button.dataset.role === view.self.role ? "true" : "false");
+  }
 }
 
 const openTiles: TileCode[] = Array.from({ length: GRID_SIZE * GRID_SIZE }, () => 0);
@@ -143,6 +156,7 @@ function blankFrame(role: Role): RenderFrame {
     players: [],
     tiles: openTiles,
     boss: null,
+    minions: [],
     fx: [],
     shake: false,
     self: { role, cd: 0 },

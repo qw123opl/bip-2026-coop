@@ -72,6 +72,7 @@ export function createWorld(canvas: HTMLCanvasElement): {
   buildArena(scene);
   const terrain = createTerrain(scene);
   const boss = createBoss(scene);
+  const minions = createMinions(scene);
   const telegraph = createTelegraph(scene);
   const avatars = createAvatars(scene);
   const floaters = createFloaters();
@@ -105,6 +106,7 @@ export function createWorld(canvas: HTMLCanvasElement): {
       if (view.shake) shakeUntil = now + 150;
       terrain.sync(view.tiles, flashes, now);
       boss.sync(view.boss, camera);
+      minions.sync(view.minions);
       telegraph.sync(view.boss);
       syncAvatars(avatars, view.players);
       const me = view.players.find((player) => player.local);
@@ -292,24 +294,28 @@ function createTerrain(scene: Scene): { sync: (tiles: RenderFrame["tiles"], flas
         const tile = tiles[n];
         const place = cellCenter(n);
         const lit = (flashes.get(n) ?? 0) > now;
+        const pitTile = tile === 1 || tile === 3 || tile === 5 || tile === 6 || tile === 7 || tile === 8;
+        const plankTile = tile === 3 || tile === 5 || tile === 7 || tile === 8;
+        const fireTile = tile === 4 || tile === 5 || tile === 8;
+        const blink = (tile === 6 || tile === 7 || tile === 8) && Math.floor(now / 140) % 2 === 0;
         if (tile === 0 || tile === 4) {
           stamp(ground, groundN, place.x, 0.08, place.z, lit ? WHITE : GROUND, dummy, tint);
           groundN += 1;
         }
-        if (tile === 1 || tile === 3 || tile === 5) {
-          stamp(pit, pitN, place.x, -0.9, place.z, lit ? WHITE : PIT, dummy, tint);
+        if (pitTile) {
+          stamp(pit, pitN, place.x, -0.9, place.z, lit || blink ? WHITE : PIT, dummy, tint);
           pitN += 1;
         }
         if (tile === 2) {
           stamp(wall, wallN, place.x, 0.735, place.z, lit ? WHITE : WALL, dummy, tint);
           wallN += 1;
         }
-        if (tile === 3 || tile === 5) {
-          stamp(plank, plankN, place.x, 0.13, place.z, lit ? WHITE : PLANK, dummy, tint);
+        if (plankTile) {
+          stamp(plank, plankN, place.x, 0.13, place.z, lit || blink ? WHITE : PLANK, dummy, tint);
           plankN += 1;
         }
-        if (tile === 4 || tile === 5) {
-          stamp(fire, fireN, place.x, tile === 5 ? 0.55 : 0.51, place.z, lit ? WHITE : FIRE, dummy, tint);
+        if (fireTile) {
+          stamp(fire, fireN, place.x, tile === 5 || tile === 8 ? 0.55 : 0.51, place.z, lit ? WHITE : FIRE, dummy, tint);
           fireN += 1;
         }
       }
@@ -318,6 +324,38 @@ function createTerrain(scene: Scene): { sync: (tiles: RenderFrame["tiles"], flas
       commit(wall, wallN);
       commit(plank, plankN);
       commit(fire, fireN);
+    },
+  };
+}
+
+function createMinions(scene: Scene): { sync: (minions: RenderFrame["minions"]) => void } {
+  const mesh = new InstancedMesh(
+    new BoxGeometry(0.34, 0.86, 0.34),
+    new MeshLambertMaterial({ color: 0xffffff }),
+    4,
+  );
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  const dummy = new Object3D();
+  const tint = new Color();
+  return {
+    sync(minions) {
+      const count = Math.min(minions.length, 4);
+      for (let index = 0; index < count; index += 1) {
+        const minion = minions[index];
+        if (!minion) continue;
+        dummy.position.set(minion.x, 0.5, minion.z);
+        dummy.rotation.set(0, minion.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(index, dummy.matrix);
+        tint.setHex(0x8b5a2b);
+        mesh.setColorAt(index, tint);
+      }
+      mesh.count = count;
+      mesh.visible = count > 0;
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     },
   };
 }

@@ -7,6 +7,7 @@ import {
   stepMovement,
   type BossView,
   type FxEvent,
+  type MinionView,
   type PlayerState,
   type Role,
   type ServerMessage,
@@ -33,6 +34,7 @@ export type RenderFrame = {
   players: RenderPlayer[];
   tiles: TileCode[];
   boss: BossView | null;
+  minions: MinionView[];
   fx: FxEvent[];
   shake: boolean;
   self: { role: Role; cd: number };
@@ -69,6 +71,7 @@ export function createNet(options: {
   tick: (dt: number, move: Move) => void;
   sample: (now: number, dt: number) => RenderFrame;
   skill: (slot: SkillSlot) => void;
+  switchRole: (role: Role) => void;
   cooldown: () => number;
   close: () => void;
 } {
@@ -93,6 +96,7 @@ export function createNet(options: {
   let myCd = 0;
   const tiles: TileCode[] = Array.from({ length: GRID_SIZE * GRID_SIZE }, () => 0);
   let boss: BossView | null = null;
+  let minions: MinionView[] = [];
   const pendingFx: FxEvent[] = [];
   let pendingShake = false;
   let serverSkill: 0 | 1 | 2 | 3 = 0;
@@ -103,7 +107,7 @@ export function createNet(options: {
 
   connect();
 
-  return { tick, sample, skill, cooldown, close };
+  return { tick, sample, skill, switchRole, cooldown, close };
 
   function connect(): void {
     if (closedByUs) return;
@@ -194,6 +198,11 @@ export function createNet(options: {
     socket.send(JSON.stringify({ t: "skill", slot }));
   }
 
+  function switchRole(role: Role): void {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ t: "role", role }));
+  }
+
   function cooldown(): number {
     return myCd;
   }
@@ -231,7 +240,7 @@ export function createNet(options: {
     const fx = pendingFx.splice(0, pendingFx.length);
     const shake = pendingShake;
     pendingShake = false;
-    return { players, tiles, boss, fx, shake, self: { role: myRole, cd: myCd } };
+    return { players, tiles, boss, minions, fx, shake, self: { role: myRole, cd: myCd } };
   }
 
   function applyPlayers(players: PlayerState[], ack: number, now: number): void {
@@ -315,6 +324,7 @@ export function createNet(options: {
       for (let i = 0; i < tiles.length; i += 1) tiles[i] = message.tiles[i] ?? 0;
     }
     boss = message.boss;
+    minions = message.minions;
     if (message.fx.length > 0) pendingFx.push(...message.fx);
     if (message.shake) pendingShake = true;
   }

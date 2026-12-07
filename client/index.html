@@ -21,10 +21,15 @@
         <button id="room-label" type="button">連線中…</button>
         <span id="count-label"></span>
       </div>
-      <p id="hint">左下移動 · 右下技能 · 桌機 WASD 與 1</p>
+      <p id="hint">左下移動 · 右下技能與切換 · 桌機 WASD 與 1</p>
       <p id="banner" hidden></p>
       <div id="stick" aria-label="移動搖桿">
         <div id="stick-knob"></div>
+      </div>
+      <div id="role-switch" hidden>
+        <button type="button" data-role="shatter" aria-label="切換裂地者">裂地</button>
+        <button type="button" data-role="ember" aria-label="切換元素師">放火</button>
+        <button type="button" data-role="builder" aria-label="切換築地者">築地</button>
       </div>
       <div id="skills">
         <button class="skill" type="button" data-slot="1" aria-label="技能 1">裂地</button>

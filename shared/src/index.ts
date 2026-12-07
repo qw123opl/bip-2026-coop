@@ -27,17 +27,29 @@ export {
   GRID_SIZE,
   SHATTER_DAMAGE,
   SKILL_COOLDOWN,
+  BOSS_PIT_DAMAGE,
+  KNOCK_TICKS,
+  MINION_COUNT,
+  MINION_RESPAWN_TICKS,
+  PIT_RECOVER_TICKS,
+  PIT_WARN_TICKS,
+  SHATTER_KNOCK_DISTANCE,
   WALL_DAMAGE,
+  WALL_PUSH_DISTANCE,
   addActor,
   blockedAt,
   createMatch,
+  emptyCooldowns,
   encodeTiles,
   removeActor,
+  setActorRole,
   simulateTick,
   type Actor,
   type Boss,
   type Cell,
+  type Cooldowns,
   type Fire,
+  type Minion,
   type SimState,
   type TickCommand,
   type TickResult,
@@ -76,7 +88,10 @@ export type BossView = {
 export type ClientMessage =
   | { t: "join"; room?: string; resume?: string; role?: Role }
   | { t: "input"; seq: number; x: number; z: number }
-  | { t: "skill"; slot: SkillSlot };
+  | { t: "skill"; slot: SkillSlot }
+  | { t: "role"; role: Role };
+
+export type MinionView = { id: number; x: number; z: number; yaw: number };
 
 export type ServerMessage =
   | {
@@ -90,6 +105,7 @@ export type ServerMessage =
       players: PlayerState[];
       tiles: TileCode[];
       boss: BossView;
+      minions: MinionView[];
       fx: FxEvent[];
       shake: boolean;
     }
@@ -100,6 +116,7 @@ export type ServerMessage =
       players: PlayerState[];
       tiles: TileCode[];
       boss: BossView;
+      minions: MinionView[];
       fx: FxEvent[];
       shake: boolean;
     }
