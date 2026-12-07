@@ -134,6 +134,32 @@ test("a builder bridge lets the stopped move cross, and ember fire spreads acros
   assert.ok(hasFire(state.cells[indexAt(2.5, 0.5)] ?? { t: "pit" }));
 });
 
+test("the first builder wall does not cover a player or trap the caster", () => {
+  const spawn = { x: -1.15, z: 0.35 };
+  const yaw = Math.atan2(-spawn.x, -spawn.z);
+  let state = createMatch();
+  state = addActor(state, actor("b", spawn.x, spawn.z, yaw, "builder"));
+  state = addActor(state, actor("o", -0.5, 1.5, yaw, "shatter"));
+  state = step(state, [cmd("b", 0, 0, true)]);
+  assert.notEqual(state.cells[indexAt(-0.5, 1.5)]?.t, "wall");
+
+  const start = actorById(state, "b");
+  const dirs = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ] as const;
+  let escaped = false;
+  for (const [moveX, moveZ] of dirs) {
+    let moved = state;
+    for (let i = 0; i < 20; i += 1) moved = step(moved, [cmd("b", moveX, moveZ, false)]);
+    const body = actorById(moved, "b");
+    if (Math.hypot(body.x - start.x, body.z - start.z) > 0.5) escaped = true;
+  }
+  assert.equal(escaped, true);
+});
+
 test("a builder wall stops a move across that ground", () => {
   let state = createMatch();
   state = addActor(state, actor("b", 0.5, 0.05, FACE_Z, "builder"));
