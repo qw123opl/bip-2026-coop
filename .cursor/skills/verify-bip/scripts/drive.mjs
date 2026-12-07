@@ -115,6 +115,26 @@ async function launchChrome() {
   throw new Error("chrome debugging port did not open");
 }
 
+async function settleRole(send, sessionId) {
+  const started = Date.now();
+  for (;;) {
+    const visible = await evaluate(
+      send,
+      sessionId,
+      `(() => {
+        const el = document.querySelector("#role-picker");
+        if (!el || el.hidden) return false;
+        const style = getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden" && el.getClientRects().length > 0;
+      })()`,
+    );
+    if (!visible) return;
+    await evaluate(send, sessionId, `document.querySelector("#role-shatter")?.click()`);
+    if (Date.now() - started > 8000) throw new Error("role picker stayed open");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+}
+
 async function openPage(send, url) {
   const created = await send("Target.createBrowserContext");
   const target = await send("Target.createTarget", {
@@ -189,6 +209,8 @@ async function twoPlayers() {
   await withChrome(async (send) => {
     const first = await openPage(send, PAGE);
     const second = await openPage(send, PAGE);
+    await settleRole(send, first);
+    await settleRole(send, second);
     const seen = await waitFor(async () => {
       const a = await hud(send, first);
       const b = await hud(send, second);
@@ -208,6 +230,7 @@ async function moveStick() {
   const dir = path.join(EVIDENCE, "move-stick");
   await withChrome(async (send) => {
     const sessionId = await openPage(send, PAGE);
+    await settleRole(send, sessionId);
     await waitFor(async () => {
       const state = await hud(send, sessionId);
       return state.count === "1/4" ? state : null;
@@ -237,6 +260,7 @@ async function skillButton() {
   const dir = path.join(EVIDENCE, "skill-button");
   await withChrome(async (send) => {
     const sessionId = await openPage(send, PAGE);
+    await settleRole(send, sessionId);
     await waitFor(async () => {
       const state = await hud(send, sessionId);
       return state.count === "1/4" ? state : null;

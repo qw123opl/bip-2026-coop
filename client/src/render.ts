@@ -1,6 +1,5 @@
 import {
   BoxGeometry,
-  CanvasTexture,
   CapsuleGeometry,
   CircleGeometry,
   Color,
@@ -8,19 +7,24 @@ import {
   Fog,
   Group,
   HemisphereLight,
+  InstancedMesh,
   Mesh,
   MeshBasicMaterial,
+  DoubleSide,
   MeshLambertMaterial,
   NoToneMapping,
+  Object3D,
   PerspectiveCamera,
+  PlaneGeometry,
+  RingGeometry,
   Scene,
   SRGBColorSpace,
   TorusGeometry,
   Vector3,
   WebGLRenderer,
 } from "three";
-import { MAX_PLAYERS, PLAYER_COLORS } from "@bip/shared";
-import type { RenderPlayer } from "./net.ts";
+import { GRID_ORIGIN, GRID_SIZE, MAX_PLAYERS, PLAYER_COLORS } from "@bip/shared";
+import type { RenderFrame } from "./net.ts";
 
 const PITCH = (50 * Math.PI) / 180;
 const BACKGROUND = 0x171b28;
@@ -32,14 +36,16 @@ type Avatar = {
   used: boolean;
 };
 
-/**
- * Mobile budget for this skeleton: Lambert materials, no shadow map, no
- * postprocessing, shared geometries, and a device-pixel-ratio cap. Later
- * effects should stay inside this frame instead of turning those back on
- * for every object.
- */
+const CELL_COUNT = GRID_SIZE * GRID_SIZE;
+const GROUND = 0x8d877b;
+const PIT = 0x12141c;
+const WALL = 0xe7e1d6;
+const PLANK = 0xc4a15a;
+const FIRE = 0xff4d00;
+const WHITE = 0xffffff;
+
 export function createWorld(canvas: HTMLCanvasElement): {
-  frame: (dt: number, players: RenderPlayer[]) => void;
+  frame: (dt: number, view: RenderFrame) => void;
   dispose: () => void;
 } {
   const scene = new Scene();
@@ -49,7 +55,7 @@ export function createWorld(canvas: HTMLCanvasElement): {
   const camera = new PerspectiveCamera(38, 1, 0.1, 200);
   const renderer = new WebGLRenderer({
     canvas,
-    antialias: true,
+    antialias: false,
     alpha: false,
     powerPreference: "high-performance",
     failIfMajorPerformanceCaveat: false,
@@ -64,12 +70,20 @@ export function createWorld(canvas: HTMLCanvasElement): {
   scene.add(hemi, sun);
 
   buildArena(scene);
+  const terrain = createTerrain(scene);
+  const boss = createBoss(scene);
+  const minions = createMinions(scene);
+  const telegraph = createTelegraph(scene);
   const avatars = createAvatars(scene);
+  const floaters = createFloaters();
+  const flashes = new Map<number, number>();
 
   const desired = new Vector3();
   const look = new Vector3();
+  const base = new Vector3();
   let followId: string | null = null;
   let hasFramed = false;
+  let shakeUntil = 0;
   let viewW = 0;
   let viewH = 0;
   const abort = new AbortController();
@@ -79,7 +93,8 @@ export function createWorld(canvas: HTMLCanvasElement): {
   window.visualViewport?.addEventListener("resize", resize, { signal: abort.signal });
 
   return {
-    frame(dt, players) {
+    frame(dt, view) {
+      const now = performance.now();
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
       if (width !== viewW || height !== viewH) {
@@ -87,8 +102,14 @@ export function createWorld(canvas: HTMLCanvasElement): {
         viewH = height;
         resize();
       }
-      syncAvatars(avatars, players);
-      const me = players.find((player) => player.local);
+      noteFx(view, flashes, floaters, now);
+      if (view.shake) shakeUntil = now + 150;
+      terrain.sync(view.tiles, flashes, now);
+      boss.sync(view.boss, camera);
+      minions.sync(view.minions);
+      telegraph.sync(view.boss);
+      syncAvatars(avatars, view.players);
+      const me = view.players.find((player) => player.local);
       const focusX = me?.x ?? 0;
       const focusZ = me?.z ?? 0;
       const portrait = camera.aspect < 0.9;
@@ -102,17 +123,25 @@ export function createWorld(canvas: HTMLCanvasElement): {
       look.set(focusX, 0.7, focusZ);
       const nextFollow = me?.id ?? null;
       if (!hasFramed || followId !== nextFollow) {
-        camera.position.copy(desired);
+        base.copy(desired);
         hasFramed = true;
         followId = nextFollow;
       } else {
-        camera.position.lerp(desired, 1 - Math.exp(-8 * dt));
+        base.lerp(desired, 1 - Math.exp(-8 * dt));
+      }
+      camera.position.copy(base);
+      const shake = Math.max(0, shakeUntil - now) / 150;
+      if (shake > 0) {
+        camera.position.x += Math.sin(now * 0.045) * 0.12 * shake;
+        camera.position.z += Math.cos(now * 0.037) * 0.12 * shake;
       }
       camera.lookAt(look);
+      floaters.layout(camera, width, height, now);
       renderer.render(scene, camera);
     },
     dispose() {
       abort.abort();
+      floaters.clear();
       renderer.dispose();
     },
   };
@@ -129,23 +158,24 @@ export function createWorld(canvas: HTMLCanvasElement): {
 }
 
 function buildArena(scene: Scene): void {
-  const top = new Mesh(
-    new BoxGeometry(16, 0.32, 16),
-    new MeshLambertMaterial({ color: 0xffffff, map: makeGridTexture() }),
-  );
-  top.position.y = -0.16;
+  const floor = new Mesh(new BoxGeometry(16, 0.16, 16), new MeshLambertMaterial({ color: PIT }));
+  floor.position.y = -0.78;
 
-  const rim = new Mesh(new BoxGeometry(16.7, 0.85, 16.7), new MeshLambertMaterial({ color: 0x5e584f }));
-  rim.position.y = -0.55;
-
-  const shadow = new Mesh(
-    new CircleGeometry(12, 40),
-    new MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.28, depthWrite: false }),
-  );
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = -1.7;
-
-  scene.add(rim, top, shadow);
+  const rimMat = new MeshLambertMaterial({ color: 0x5e584f });
+  const outer = 16.7;
+  const thick = 0.45;
+  const edgeY = -0.55;
+  for (const z of [-(outer / 2) + thick / 2, outer / 2 - thick / 2]) {
+    const edge = new Mesh(new BoxGeometry(outer, 0.85, thick), rimMat);
+    edge.position.set(0, edgeY, z);
+    scene.add(edge);
+  }
+  for (const x of [-(outer / 2) + thick / 2, outer / 2 - thick / 2]) {
+    const edge = new Mesh(new BoxGeometry(thick, 0.85, outer - thick * 2), rimMat);
+    edge.position.set(x, edgeY, 0);
+    scene.add(edge);
+  }
+  scene.add(floor);
 
   const postGeo = new BoxGeometry(0.55, 1.45, 0.55);
   const postMat = new MeshLambertMaterial({ color: 0x3f3b36 });
@@ -176,7 +206,6 @@ function buildArena(scene: Scene): void {
 function createAvatars(scene: Scene): Avatar[] {
   const bodyGeo = new CapsuleGeometry(0.34, 0.7, 4, 8);
   const visorGeo = new BoxGeometry(0.28, 0.14, 0.12);
-  const shadowGeo = new CircleGeometry(0.46, 14);
   const ringGeo = new TorusGeometry(0.55, 0.04, 6, 18);
   const avatars: Avatar[] = [];
 
@@ -187,12 +216,6 @@ function createAvatars(scene: Scene): Avatar[] {
     body.position.y = 0.69;
     const visor = new Mesh(visorGeo, visorMat);
     visor.position.set(0, 0.98, 0.32);
-    const blob = new Mesh(
-      shadowGeo,
-      new MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.3, depthWrite: false }),
-    );
-    blob.rotation.x = -Math.PI / 2;
-    blob.position.y = 0.02;
     const ring = new Mesh(
       ringGeo,
       new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92 }),
@@ -201,7 +224,7 @@ function createAvatars(scene: Scene): Avatar[] {
     ring.position.y = 0.045;
     ring.visible = false;
     const group = new Group();
-    group.add(blob, ring, body, visor);
+    group.add(ring, body, visor);
     group.visible = false;
     scene.add(group);
     avatars.push({ group, body: bodyMat, ring, used: false });
@@ -209,7 +232,7 @@ function createAvatars(scene: Scene): Avatar[] {
   return avatars;
 }
 
-function syncAvatars(avatars: Avatar[], players: RenderPlayer[]): void {
+function syncAvatars(avatars: Avatar[], players: RenderFrame["players"]): void {
   const byId = new Map<string, Avatar>();
   for (const avatar of avatars) {
     const id = avatar.group.userData.id as string | undefined;
@@ -249,32 +272,258 @@ function syncAvatars(avatars: Avatar[], players: RenderPlayer[]): void {
   }
 }
 
-function makeGridTexture(): CanvasTexture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 256;
-  const context = canvas.getContext("2d");
-  if (!context) {
-    const texture = new CanvasTexture(canvas);
-    texture.colorSpace = SRGBColorSpace;
-    return texture;
+function createTerrain(scene: Scene): { sync: (tiles: RenderFrame["tiles"], flashes: Map<number, number>, now: number) => void } {
+  const ground = batch(new BoxGeometry(0.96, 0.16, 0.96), new MeshLambertMaterial({ color: WHITE }));
+  const pit = batch(new BoxGeometry(0.98, 0.7, 0.98), new MeshLambertMaterial({ color: WHITE }));
+  const wall = batch(new BoxGeometry(0.92, 1.15, 0.92), new MeshLambertMaterial({ color: WHITE }));
+  const plank = batch(new BoxGeometry(0.68, 0.14, 0.68), new MeshLambertMaterial({ color: WHITE }));
+  const fire = batch(new BoxGeometry(0.55, 0.7, 0.55), new MeshBasicMaterial({ color: WHITE }));
+  scene.add(ground, pit, wall, plank, fire);
+  const dummy = new Object3D();
+  const tint = new Color();
+
+  return {
+    sync(tiles, flashes, now) {
+      let groundN = 0;
+      let pitN = 0;
+      let wallN = 0;
+      let plankN = 0;
+      let fireN = 0;
+      const count = Math.min(tiles.length, CELL_COUNT);
+      for (let n = 0; n < count; n += 1) {
+        const tile = tiles[n];
+        const place = cellCenter(n);
+        const lit = (flashes.get(n) ?? 0) > now;
+        const pitTile = tile === 1 || tile === 3 || tile === 5 || tile === 6 || tile === 7 || tile === 8;
+        const plankTile = tile === 3 || tile === 5 || tile === 7 || tile === 8;
+        const fireTile = tile === 4 || tile === 5 || tile === 8;
+        const blink = (tile === 6 || tile === 7 || tile === 8) && Math.floor(now / 140) % 2 === 0;
+        if (tile === 0 || tile === 4) {
+          stamp(ground, groundN, place.x, 0.08, place.z, lit ? WHITE : GROUND, dummy, tint);
+          groundN += 1;
+        }
+        if (pitTile) {
+          stamp(pit, pitN, place.x, -0.9, place.z, lit || blink ? WHITE : PIT, dummy, tint);
+          pitN += 1;
+        }
+        if (tile === 2) {
+          stamp(wall, wallN, place.x, 0.735, place.z, lit ? WHITE : WALL, dummy, tint);
+          wallN += 1;
+        }
+        if (plankTile) {
+          stamp(plank, plankN, place.x, 0.13, place.z, lit || blink ? WHITE : PLANK, dummy, tint);
+          plankN += 1;
+        }
+        if (fireTile) {
+          stamp(fire, fireN, place.x, tile === 5 || tile === 8 ? 0.55 : 0.51, place.z, lit ? WHITE : FIRE, dummy, tint);
+          fireN += 1;
+        }
+      }
+      commit(ground, groundN);
+      commit(pit, pitN);
+      commit(wall, wallN);
+      commit(plank, plankN);
+      commit(fire, fireN);
+    },
+  };
+}
+
+function createMinions(scene: Scene): { sync: (minions: RenderFrame["minions"]) => void } {
+  const mesh = new InstancedMesh(
+    new BoxGeometry(0.34, 0.86, 0.34),
+    new MeshLambertMaterial({ color: 0xffffff }),
+    4,
+  );
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+  const dummy = new Object3D();
+  const tint = new Color();
+  return {
+    sync(minions) {
+      const count = Math.min(minions.length, 4);
+      for (let index = 0; index < count; index += 1) {
+        const minion = minions[index];
+        if (!minion) continue;
+        dummy.position.set(minion.x, 0.5, minion.z);
+        dummy.rotation.set(0, minion.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(index, dummy.matrix);
+        tint.setHex(0x8b5a2b);
+        mesh.setColorAt(index, tint);
+      }
+      mesh.count = count;
+      mesh.visible = count > 0;
+      mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    },
+  };
+}
+
+function createBoss(scene: Scene): { sync: (boss: RenderFrame["boss"], camera: PerspectiveCamera) => void } {
+  const bodyMat = new MeshLambertMaterial({ color: 0xb42323 });
+  const body = new Mesh(new BoxGeometry(1.6, 1.6, 1.6), bodyMat);
+  body.position.y = 0.96;
+  const bar = new Group();
+  const back = new Mesh(
+    new PlaneGeometry(1.8, 0.22),
+    new MeshBasicMaterial({ color: 0xb42323, depthTest: false, depthWrite: false, side: DoubleSide }),
+  );
+  const front = new Mesh(
+    new PlaneGeometry(1.8, 0.22),
+    new MeshBasicMaterial({ color: 0x3ddc5c, depthTest: false, depthWrite: false, side: DoubleSide }),
+  );
+  back.renderOrder = 8;
+  front.renderOrder = 9;
+  bar.add(back, front);
+  bar.position.y = 2.04;
+  const group = new Group();
+  group.add(body, bar);
+  group.visible = false;
+  scene.add(group);
+  return {
+    sync(boss, camera) {
+      if (!boss?.alive) {
+        group.visible = false;
+        return;
+      }
+      group.visible = true;
+      group.position.set(boss.x, 0, boss.z);
+      body.rotation.y = boss.yaw;
+      bodyMat.emissive.setHex(boss.flash ? 0xfff1c7 : 0x000000);
+      bodyMat.emissiveIntensity = boss.flash ? 0.55 : 0;
+      const ratio = boss.maxHp > 0 ? Math.max(0, Math.min(1, boss.hp / boss.maxHp)) : 0;
+      front.scale.x = Math.max(ratio, 0.001);
+      front.position.x = -0.9 * (1 - ratio);
+      bar.quaternion.copy(camera.quaternion);
+    },
+  };
+}
+
+function createTelegraph(scene: Scene): { sync: (boss: RenderFrame["boss"]) => void } {
+  const material = new MeshBasicMaterial({
+    color: 0xffd23a,
+    transparent: true,
+    opacity: 0.55,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const disc = new Mesh(new CircleGeometry(1, 40), material);
+  const ring = new Mesh(new RingGeometry(0.86, 1, 40), material);
+  disc.rotation.x = -Math.PI / 2;
+  ring.rotation.x = -Math.PI / 2;
+  disc.renderOrder = 6;
+  ring.renderOrder = 7;
+  const group = new Group();
+  group.add(disc, ring);
+  group.position.y = 0.25;
+  group.visible = false;
+  scene.add(group);
+  return {
+    sync(boss) {
+      const windup = boss?.alive ? boss.windup : null;
+      if (!windup) {
+        group.visible = false;
+        return;
+      }
+      group.visible = true;
+      group.position.x = windup.x;
+      group.position.z = windup.z;
+      group.scale.setScalar(windup.r);
+      const strike = windup.phase === "strike";
+      material.color.setHex(strike ? 0xfff6ea : 0xffd23a);
+      material.opacity = strike ? 0.8 : 0.55;
+    },
+  };
+}
+
+function createFloaters(): {
+  push: (x: number, z: number, amount: number, heavy: boolean, now: number) => void;
+  layout: (camera: PerspectiveCamera, width: number, height: number, now: number) => void;
+  clear: () => void;
+} {
+  const layer = document.querySelector<HTMLElement>("#floaters");
+  const items: Array<{ el: HTMLElement; x: number; z: number; born: number }> = [];
+  const point = new Vector3();
+  return {
+    push(x, z, amount, heavy, now) {
+      if (!layer || amount <= 0) return;
+      while (items.length >= 8) items.shift()?.el.remove();
+      const el = document.createElement("div");
+      el.className = heavy ? "floater heavy" : "floater tick";
+      el.textContent = String(amount);
+      layer.append(el);
+      items.push({ el, x, z, born: now });
+    },
+    layout(camera, width, height, now) {
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        const item = items[i];
+        if (!item) continue;
+        const age = now - item.born;
+        if (age > 700) {
+          item.el.remove();
+          items.splice(i, 1);
+          continue;
+        }
+        point.set(item.x, 1.2, item.z).project(camera);
+        const sx = (point.x * 0.5 + 0.5) * width;
+        const sy = (-point.y * 0.5 + 0.5) * height - age * 0.045;
+        item.el.style.transform = `translate(${sx}px, ${sy}px) translate(-50%, -50%)`;
+        item.el.style.opacity = String(Math.max(0, 1 - age / 700));
+      }
+    },
+    clear() {
+      for (const item of items) item.el.remove();
+      items.length = 0;
+    },
+  };
+}
+
+function noteFx(view: RenderFrame, flashes: Map<number, number>, floaters: ReturnType<typeof createFloaters>, now: number): void {
+  for (const event of view.fx) {
+    if (event.cell !== null) flashes.set(event.cell, now + 120);
+    floaters.push(event.x, event.z, event.amount, event.heavy, now);
   }
-  context.fillStyle = "#8d877b";
-  context.fillRect(0, 0, 256, 256);
-  context.strokeStyle = "rgba(48, 44, 38, 0.45)";
-  context.lineWidth = 2;
-  for (let i = 0; i <= 256; i += 32) {
-    context.beginPath();
-    context.moveTo(i, 0);
-    context.lineTo(i, 256);
-    context.moveTo(0, i);
-    context.lineTo(256, i);
-    context.stroke();
+  for (const [cell, until] of flashes) {
+    if (until <= now) flashes.delete(cell);
   }
-  context.strokeStyle = "rgba(48, 44, 38, 0.8)";
-  context.lineWidth = 8;
-  context.strokeRect(4, 4, 248, 248);
-  const texture = new CanvasTexture(canvas);
-  texture.colorSpace = SRGBColorSpace;
-  return texture;
+}
+
+function batch(geometry: BoxGeometry, material: MeshLambertMaterial | MeshBasicMaterial): InstancedMesh {
+  const mesh = new InstancedMesh(geometry, material, CELL_COUNT);
+  mesh.count = 0;
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
+function stamp(
+  mesh: InstancedMesh,
+  index: number,
+  x: number,
+  y: number,
+  z: number,
+  hex: number,
+  dummy: Object3D,
+  tint: Color,
+): void {
+  dummy.position.set(x, y, z);
+  dummy.rotation.set(0, 0, 0);
+  dummy.scale.set(1, 1, 1);
+  dummy.updateMatrix();
+  mesh.setMatrixAt(index, dummy.matrix);
+  tint.setHex(hex);
+  mesh.setColorAt(index, tint);
+}
+
+function commit(mesh: InstancedMesh, count: number): void {
+  mesh.count = count;
+  mesh.visible = count > 0;
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+}
+
+function cellCenter(index: number): { x: number; z: number } {
+  const i = index % GRID_SIZE;
+  const k = Math.floor(index / GRID_SIZE);
+  return { x: GRID_ORIGIN + i + 0.5, z: GRID_ORIGIN + k + 0.5 };
 }

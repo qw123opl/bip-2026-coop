@@ -1,5 +1,6 @@
+import { GRID_SIZE, TICK_RATE, type Role, type TileCode } from "@bip/shared";
 import { createInput } from "./input.ts";
-import { createNet, type NetStatus } from "./net.ts";
+import { createNet, hasResumeToken, type NetStatus, type RenderFrame } from "./net.ts";
 import { createWorld } from "./render.ts";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view");
@@ -29,17 +30,21 @@ let lastStatus: NetStatus = {
 };
 
 const world = createWorld(view);
-const net = createNet({
-  url: websocketUrl(),
-  room: requestedRoom,
-  onStatus: updateHud,
-});
-const input = createInput({
-  onSkill: (slot) => {
-    hideHint();
-    net.skill(slot);
-  },
-});
+const picker = document.querySelector<HTMLElement>("#role-picker");
+const skillButton = document.querySelector<HTMLButtonElement>('.skill[data-slot="1"]');
+const roleSwitch = document.querySelector<HTMLElement>("#role-switch");
+const skillLabel: Record<Role, string> = { shatter: "裂地", ember: "放火", builder: "築地" };
+let net: ReturnType<typeof createNet> | null = null;
+let input: ReturnType<typeof createInput> | null = null;
+
+const queriedRole = roleFromQuery();
+if (!picker || !skillButton) throw new Error("missing role picker");
+if (hasResumeToken() || queriedRole) begin(queriedRole ?? "shatter");
+else {
+  for (const role of ["shatter", "ember", "builder"] as const) {
+    document.getElementById(`role-${role}`)?.addEventListener("click", () => begin(role));
+  }
+}
 
 roomButton.addEventListener("click", () => {
   const share = location.href;
@@ -62,10 +67,12 @@ let last = performance.now();
 function frame(now: number): void {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  const move = input.getMove();
+  const move = input?.getMove() ?? { x: 0, z: 0 };
   if (move.x !== 0 || move.z !== 0) hideHint();
-  net.tick(dt, move);
-  world.frame(dt, net.sample(now, dt));
+  net?.tick(dt, move);
+  const view = net?.sample(now, dt) ?? blankFrame(queriedRole ?? "shatter");
+  paintSkill(view);
+  world.frame(dt, view);
   frameId = requestAnimationFrame(frame);
 }
 
@@ -74,8 +81,8 @@ frameId = requestAnimationFrame(frame);
 import.meta.hot?.dispose(() => {
   cancelAnimationFrame(frameId);
   window.clearTimeout(hintTimer);
-  input.destroy();
-  net.close();
+  input?.destroy();
+  net?.close();
   world.dispose();
 });
 
@@ -103,6 +110,63 @@ function updateHud(status: NetStatus): void {
     bannerEl.hidden = true;
     bannerEl.textContent = "";
   }
+}
+
+function begin(role: Role): void {
+  if (net || !picker || !skillButton) return;
+  picker.hidden = true;
+  if (roleSwitch) roleSwitch.hidden = false;
+  skillButton.textContent = skillLabel[role];
+  net = createNet({
+    url: websocketUrl(),
+    room: requestedRoom,
+    role,
+    onStatus: updateHud,
+  });
+  input = createInput({
+    canCast: () => (net?.cooldown() ?? 0) <= 0,
+    onSkill: (slot) => {
+      hideHint();
+      net?.skill(slot);
+    },
+  });
+  for (const button of roleSwitch?.querySelectorAll<HTMLButtonElement>("button") ?? []) {
+    button.addEventListener("click", () => {
+      const next = button.dataset.role;
+      if (next !== "shatter" && next !== "ember" && next !== "builder") return;
+      hideHint();
+      net?.switchRole(next);
+    });
+  }
+}
+
+function paintSkill(view: RenderFrame): void {
+  if (!skillButton) return;
+  skillButton.textContent =
+    view.self.cd > 0 ? (Math.ceil((view.self.cd * 10) / TICK_RATE) / 10).toFixed(1) : skillLabel[view.self.role];
+  for (const button of roleSwitch?.querySelectorAll<HTMLButtonElement>("button") ?? []) {
+    button.setAttribute("aria-pressed", button.dataset.role === view.self.role ? "true" : "false");
+  }
+}
+
+const openTiles: TileCode[] = Array.from({ length: GRID_SIZE * GRID_SIZE }, () => 0);
+
+function blankFrame(role: Role): RenderFrame {
+  return {
+    players: [],
+    tiles: openTiles,
+    boss: null,
+    minions: [],
+    fx: [],
+    shake: false,
+    self: { role, cd: 0 },
+  };
+}
+
+function roleFromQuery(): Role | null {
+  const value = new URLSearchParams(location.search).get("role");
+  if (value === "shatter" || value === "ember" || value === "builder") return value;
+  return null;
 }
 
 function hideHint(): void {

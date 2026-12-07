@@ -1,10 +1,60 @@
-/** Wire format and movement step shared by the server and the client. */
+import type { FxEvent, Role, TileCode } from "./sim";
 
-export const TICK_RATE = 30;
-export const TICK_DT = 1 / TICK_RATE;
-export const MOVE_SPEED = 6.5;
-export const ARENA_HALF = 8;
-export const PLAYER_RADIUS = 0.42;
+export type { FxEvent, Role, TileCode };
+export {
+  ARENA_HALF,
+  MOVE_SPEED,
+  PLAYER_RADIUS,
+  TICK_DT,
+  TICK_RATE,
+  clamp,
+  stepMovement,
+} from "./move";
+export {
+  BOSS_HP,
+  BOSS_RADIUS,
+  BOSS_RESPAWN,
+  BOSS_ATTACK_PERIOD,
+  BOSS_SPAWN_X,
+  BOSS_SPAWN_Z,
+  BOSS_SPEED,
+  BOSS_STRIKE_RADIUS,
+  BOSS_WINDUP,
+  PLAYER_STRIKE_DAMAGE,
+  FIRE_DAMAGE,
+  FIRE_LIFE,
+  GRID_ORIGIN,
+  GRID_SIZE,
+  SHATTER_DAMAGE,
+  SKILL_COOLDOWN,
+  BOSS_PIT_DAMAGE,
+  KNOCK_TICKS,
+  MINION_COUNT,
+  MINION_RESPAWN_TICKS,
+  PIT_RECOVER_TICKS,
+  PIT_WARN_TICKS,
+  SHATTER_KNOCK_DISTANCE,
+  WALL_DAMAGE,
+  WALL_PUSH_DISTANCE,
+  addActor,
+  blockedAt,
+  createMatch,
+  emptyCooldowns,
+  encodeTiles,
+  removeActor,
+  setActorRole,
+  simulateTick,
+  type Actor,
+  type Boss,
+  type Cell,
+  type Cooldowns,
+  type Fire,
+  type Minion,
+  type SimState,
+  type TickCommand,
+  type TickResult,
+} from "./sim";
+
 export const MAX_PLAYERS = 4;
 export const SKILL_FLASH_TICKS = 12;
 
@@ -20,12 +70,28 @@ export type PlayerState = {
   yaw: number;
   color: number;
   skill: 0 | SkillSlot;
+  role: Role;
+  cd: number;
+};
+
+export type BossView = {
+  x: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  flash: boolean;
+  windup: null | { x: number; z: number; r: number; phase: "windup" | "strike" };
 };
 
 export type ClientMessage =
-  | { t: "join"; room?: string; resume?: string }
+  | { t: "join"; room?: string; resume?: string; role?: Role }
   | { t: "input"; seq: number; x: number; z: number }
-  | { t: "skill"; slot: SkillSlot };
+  | { t: "skill"; slot: SkillSlot }
+  | { t: "role"; role: Role };
+
+export type MinionView = { id: number; x: number; z: number; yaw: number };
 
 export type ServerMessage =
   | {
@@ -37,54 +103,25 @@ export type ServerMessage =
       tick: number;
       ack: number;
       players: PlayerState[];
+      tiles: TileCode[];
+      boss: BossView;
+      minions: MinionView[];
+      fx: FxEvent[];
+      shake: boolean;
     }
   | {
       t: "snapshot";
       tick: number;
       ack: number;
       players: PlayerState[];
+      tiles: TileCode[];
+      boss: BossView;
+      minions: MinionView[];
+      fx: FxEvent[];
+      shake: boolean;
     }
   | { t: "reject"; reason: "full" | "bad_room" };
 
 export function isSkillSlot(value: unknown): value is SkillSlot {
   return value === 1 || value === 2 || value === 3;
-}
-
-export function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
-}
-
-/**
- * One movement step of `dt` seconds. The server applies this at most once
- * per tick, so extra input commands cannot buy extra simulation time.
- */
-export function stepMovement(
-  x: number,
-  z: number,
-  yaw: number,
-  moveX: number,
-  moveZ: number,
-  dt: number = TICK_DT,
-): { x: number; z: number; yaw: number } {
-  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(yaw)) {
-    return { x: 0, z: 0, yaw: 0 };
-  }
-  let mx = Number.isFinite(moveX) ? clamp(moveX, -1, 1) : 0;
-  let mz = Number.isFinite(moveZ) ? clamp(moveZ, -1, 1) : 0;
-  const len = Math.hypot(mx, mz);
-  if (len > 1) {
-    mx /= len;
-    mz /= len;
-  }
-  if (len > 0.001) {
-    x += mx * MOVE_SPEED * dt;
-    z += mz * MOVE_SPEED * dt;
-    yaw = Math.atan2(mx, mz);
-  }
-  const limit = ARENA_HALF - PLAYER_RADIUS;
-  return {
-    x: clamp(x, -limit, limit),
-    z: clamp(z, -limit, limit),
-    yaw,
-  };
 }
