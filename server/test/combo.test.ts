@@ -163,6 +163,24 @@ test("funnel pays a bonus only when a builder wall pushes or blocks a minion int
   assert.equal(COMBO_LABEL.funnel, "漏斗");
 });
 
+test("a wall still pushes a stunned minion out of the new wall", () => {
+  let state = addActor(createMatch(), actor("b", 0.5, 0.05, FACE_Z, "builder"));
+  placeMinion(state, 1, 0.5, 1.5);
+  minion(state, 1).stunUntil = 10_000;
+  const start = { x: minion(state, 1).x, z: minion(state, 1).z };
+  state = windup(state, [cmd("b", 0, 0, true)]);
+  assert.equal(state.cells[indexAt(0.5, 1.5)]?.t, "wall");
+  for (let i = 0; i < KNOCK_TICKS + 2; i += 1) state = step(state, []);
+  const body = minion(state, 1);
+  assert.equal(body.alive, true);
+  assert.notEqual(state.cells[indexAt(body.x, body.z)]?.t, "wall");
+  assert.ok(body.z > start.z + 1);
+  for (let i = 0; i < 300; i += 1) state = step(state, []);
+  const later = minion(state, 1);
+  assert.equal(later.alive, true);
+  assert.notEqual(state.cells[indexAt(later.x, later.z)]?.t, "wall");
+});
+
 function raiseWall(state: SimState): SimState {
   let next = addActor(state, actor("b", 1.5, 1.2, FACE_Z, "builder"));
   next = windup(next, [cmd("b", 0, 0, true)]);
