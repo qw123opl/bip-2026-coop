@@ -87,7 +87,7 @@ This path is a built client, `vite preview`, and a temporary Cloudflare tunnel. 
 node .cursor/skills/verify-bip/scripts/playtest.mjs
 ```
 
-`--once` does one health check and exits. Without `--once` the process stays in the foreground until `close`. The default length is 60 minutes. `PLAYTEST_MINUTES` changes it. The VM stops when the agent run ends, so a real playtest is this foreground process, rechecking every 5 minutes and appending a timestamped health line, until `close`.
+`--once` does one health check and exits. Without `--once` the process stays in the foreground until `close`. SIGINT and SIGTERM stop the game server, the tunnel, and preview before this process exits. The default length is 60 minutes. `PLAYTEST_MINUTES` changes it. The VM stops when the agent run ends, so a real playtest is this foreground process, rechecking every 5 minutes and appending a timestamped health line, until `close`.
 
 The script builds the client, starts the game server on `127.0.0.1:8787`, starts `cloudflared tunnel --url http://127.0.0.1:5173`, then starts `vite preview` with `BIP_ALLOWED_HOSTS` set to that tunnel hostname and no other name. `client/vite.config.ts` maps that variable onto `preview.allowedHosts`. Vite still accepts `localhost` and any IP address. A different hostname gets 403.
 

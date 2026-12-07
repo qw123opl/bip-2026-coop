@@ -56,19 +56,35 @@ function spawnLogged(file, command, args, env) {
   return { child, logPath, pid: child.pid };
 }
 
-function stopAll() {
+function stopAll(signal) {
   for (const pid of children) {
     try {
-      process.kill(-pid, "SIGTERM");
+      process.kill(-pid, signal);
     } catch {
       try {
-        process.kill(pid, "SIGTERM");
+        process.kill(pid, signal);
       } catch {
         continue;
       }
     }
   }
 }
+
+let cleaned = false;
+async function cleanup() {
+  if (cleaned) return;
+  cleaned = true;
+  stopAll("SIGTERM");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  stopAll("SIGKILL");
+}
+
+process.on("SIGINT", () => {
+  cleanup().then(() => process.exit(130));
+});
+process.on("SIGTERM", () => {
+  cleanup().then(() => process.exit(143));
+});
 
 async function waitFor(read, timeoutMs, label) {
   const started = Date.now();
@@ -318,14 +334,6 @@ try {
   const text = error instanceof Error ? error.message : String(error);
   console.error(text.replace(/[a-z0-9-]+\.trycloudflare\.com/gi, "<tunnel-host>"));
 } finally {
-  stopAll();
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  for (const pid of children) {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
-      continue;
-    }
-  }
+  await cleanup();
   if (failed) process.exit(1);
 }
