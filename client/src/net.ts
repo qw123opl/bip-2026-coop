@@ -42,6 +42,7 @@ export type RenderFrame = {
   fx: FxEvent[];
   /** Strongest impact since the previous frame. */
   impact: Impact;
+  combos: number;
   self: { role: Role; cd: number };
 };
 
@@ -106,6 +107,7 @@ export function createNet(options: {
   let casts: CastView[] = [];
   const pendingFx: FxEvent[] = [];
   let pendingImpact: Impact = 0;
+  let combos = 0;
   let serverSkill: 0 | 1 | 2 | 3 = 0;
   let flashSlot: 0 | 1 | 2 | 3 = 0;
   let flashUntil = 0;
@@ -250,7 +252,7 @@ export function createNet(options: {
     const fx = pendingFx.splice(0, pendingFx.length);
     const impact = pendingImpact;
     pendingImpact = 0;
-    return { players, tiles, boss, minions, casts, fx, impact, self: { role: myRole, cd: myCd } };
+    return { players, tiles, boss, minions, casts, fx, impact, combos, self: { role: myRole, cd: myCd } };
   }
 
   function applyPlayers(players: PlayerState[], ack: number, now: number): void {
@@ -339,6 +341,7 @@ export function createNet(options: {
     casts = message.casts;
     if (message.fx.length > 0) pendingFx.push(...message.fx);
     if (message.impact > pendingImpact) pendingImpact = message.impact;
+    combos = message.combos;
   }
 
   function close(): void {

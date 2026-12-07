@@ -21,23 +21,27 @@ const MUTE_KEY = "bip-mute";
 const canvas = document.querySelector<HTMLCanvasElement>("#view");
 const roomLabel = document.querySelector<HTMLButtonElement>("#room-label");
 const countLabel = document.querySelector<HTMLElement>("#count-label");
+const comboLabel = document.querySelector<HTMLElement>("#combo-label");
 const banner = document.querySelector<HTMLElement>("#banner");
 const hint = document.querySelector<HTMLElement>("#hint");
 const shakeToggle = document.querySelector<HTMLButtonElement>("#shake-toggle");
 const muteToggle = document.querySelector<HTMLButtonElement>("#mute-toggle");
 
-if (!canvas || !roomLabel || !countLabel || !banner || !hint || !shakeToggle || !muteToggle) {
+if (!canvas || !roomLabel || !countLabel || !comboLabel || !banner || !hint || !shakeToggle || !muteToggle) {
   throw new Error("missing HUD elements");
 }
 
 const view = canvas;
 const roomButton = roomLabel;
 const countText = countLabel;
+const comboText = comboLabel;
 const bannerEl = banner;
 const hintEl = hint;
 const shakeButton = shakeToggle;
 const muteButton = muteToggle;
 
+const drive = new URLSearchParams(location.search).has("drive");
+const driveMove = { x: 0, z: 0 };
 const rawRoom = new URLSearchParams(location.search).get("room");
 const requestedRoom = rawRoom && rawRoom.trim() ? rawRoom.trim() : undefined;
 
@@ -127,12 +131,15 @@ let bossWinding = false;
 function frame(now: number): void {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  const move = input?.getMove() ?? { x: 0, z: 0 };
+  const stickMove = input?.getMove() ?? { x: 0, z: 0 };
+  const move = drive && (driveMove.x !== 0 || driveMove.z !== 0) ? driveMove : stickMove;
   if (move.x !== 0 || move.z !== 0) hideHint();
   net?.tick(dt, move);
   const view = net?.sample(now, dt) ?? blankFrame(queriedRole ?? "shatter");
   latest = view;
   paintSkill(view);
+  comboText.textContent = `連攜 ${view.combos}`;
+  if (drive) publishDrive(view);
   playCues(view);
   world.frame(dt, view, previewCells(view));
   frameId = requestAnimationFrame(frame);
@@ -172,10 +179,13 @@ function previewCells(frameView: RenderFrame): readonly number[] {
 
 function playCues(frameView: RenderFrame): void {
   let hit = 0;
+  let combo = false;
   for (const event of frameView.fx) {
+    if (event.kind === "slam" || event.kind === "lava" || event.kind === "funnel") combo = true;
     if (event.amount <= 0) continue;
     hit = Math.max(hit, event.heavy || event.kind === "pit" ? 2 : 1);
   }
+  if (combo) sfx.combo();
   if (hit === 2) sfx.heavyHit();
   else if (hit === 1) sfx.hit();
 
@@ -298,8 +308,52 @@ function blankFrame(role: Role): RenderFrame {
     casts: [],
     fx: [],
     impact: 0,
+    combos: 0,
     self: { role, cd: 0 },
   };
+}
+
+function publishDrive(frameView: RenderFrame): void {
+  driveFrame.players = frameView.players.map((player) => ({
+    x: player.x,
+    z: player.z,
+    role: player.role,
+    local: player.local,
+  }));
+  driveFrame.minions = frameView.minions.map((minion) => ({ id: minion.id, x: minion.x, z: minion.z }));
+  driveFrame.tiles = frameView.tiles;
+  driveFrame.combos = frameView.combos;
+  driveFrame.fx = frameView.fx.map((event) => event.kind ?? "");
+  for (const kind of driveFrame.fx) {
+    if ((kind === "slam" || kind === "lava" || kind === "funnel") && !driveFrame.seen.includes(kind)) {
+      driveFrame.seen.push(kind);
+    }
+  }
+}
+
+const driveFrame = {
+  players: [] as Array<{ x: number; z: number; role: string; local: boolean }>,
+  minions: [] as Array<{ id: number; x: number; z: number }>,
+  tiles: [] as RenderFrame["tiles"],
+  combos: 0,
+  fx: [] as string[],
+  seen: [] as string[],
+};
+
+if (drive) {
+  Object.assign(window, {
+    __bip: driveFrame,
+    __bipMove(x: number, z: number) {
+      driveMove.x = x;
+      driveMove.z = z;
+    },
+    __bipCast(x: number, z: number) {
+      net?.skill(1, x, z);
+    },
+    __bipRole(role: Role) {
+      net?.switchRole(role);
+    },
+  });
 }
 
 function roleFromQuery(): Role | null {

@@ -12,7 +12,7 @@ This directory is the maintained source for verifying the browser game. Read the
 ## Driving conventions
 
 - Start every recipe from the baseline state unless its preconditions say otherwise.
-- Prefer `#room-label`, `#count-label`, `#banner`, `#stick`, and `.skill[data-slot]` over coordinates. The stick drag and the skill press still need a point inside those elements.
+- Prefer `#room-label`, `#count-label`, `#combo-label`, `#banner`, `#stick`, and `.skill[data-slot]` over coordinates. The stick drag and the skill press still need a point inside those elements.
 - Treat every command as literal.
 - Run browser actions through `node .cursor/skills/verify-bip/scripts/drive.mjs`.
 - Do not remove proof artifacts during cleanup.
@@ -35,3 +35,4 @@ Each feature file starts with an H1 title and one paragraph. It then uses exactl
 - [Second player](./second-player.md) covers two browsers sharing one room code.
 - [Move with the stick](./move-stick.md) covers dragging the on-screen stick.
 - [Skill buttons](./skill-button.md) covers pressing skill 1.
+- [Terrain combos](./terrain-combos.md) covers wall slam, lava, and funnel, plus the room combo count.

@@ -496,11 +496,229 @@ async function fps() {
   console.log(JSON.stringify({ gameMedian: report.gameMedian, blankMedian: report.blankMedian, file: path.join(ARTIFACTS, "fps.json") }));
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function cellTile(tiles, x, z) {
+  const i = Math.floor(x + 8);
+  const k = Math.floor(z + 8);
+  if (i < 0 || k < 0 || i > 15 || k > 15 || !tiles) return null;
+  return tiles[i + k * 16];
+}
+
+function pitEdge(tiles) {
+  const size = 16;
+  const origin = -8;
+  for (let index = 0; index < tiles.length; index += 1) {
+    if (tiles[index] !== 1 && tiles[index] !== 6) continue;
+    const x = index % size;
+    const z = Math.floor(index / size);
+    for (const [dx, dz] of [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]) {
+      const nx = x + dx;
+      const nz = z + dz;
+      if (nx < 0 || nz < 0 || nx >= size || nz >= size) continue;
+      if (tiles[nx + nz * size] === 0) return { x: origin + nx + 0.5, z: origin + nz + 0.5 };
+    }
+  }
+  return null;
+}
+
+async function bip(send, sessionId) {
+  return evaluate(send, sessionId, `window.__bip`);
+}
+
+async function moveTo(send, sessionId, x, z) {
+  const started = Date.now();
+  let last = null;
+  let still = 0;
+  while (Date.now() - started < 14000) {
+    const view = await bip(send, sessionId);
+    const me = view?.players?.find((player) => player.local);
+    if (!me) {
+      await sleep(80);
+      continue;
+    }
+    const dx = x - me.x;
+    const dz = z - me.z;
+    if (Math.hypot(dx, dz) < 0.3) {
+      await evaluate(send, sessionId, `window.__bipMove(0,0)`);
+      return me;
+    }
+    if (last && Math.hypot(me.x - last.x, me.z - last.z) < 0.04) still += 1;
+    else still = 0;
+    last = me;
+    const len = Math.hypot(dx, dz) || 1;
+    const side = still > 5 ? (still % 10 < 5 ? 1 : -1) : 0;
+    const mx = dx / len - (dz / len) * side;
+    const mz = dz / len + (dx / len) * side;
+    const mag = Math.hypot(mx, mz) || 1;
+    await evaluate(send, sessionId, `window.__bipMove(${mx / mag}, ${mz / mag})`);
+    await sleep(70);
+  }
+  throw new Error(`missed (${x}, ${z}) at ${JSON.stringify(last)}`);
+}
+
+async function castAt(send, sessionId, x, z) {
+  await evaluate(send, sessionId, `window.__bipMove(0,0)`);
+  await evaluate(send, sessionId, `window.__bipCast(${x}, ${z})`);
+  await sleep(280);
+}
+
+async function seen(send, sessionId) {
+  const view = await bip(send, sessionId);
+  return view?.seen ?? [];
+}
+
+async function combos() {
+  const dir = path.join(EVIDENCE, "combos");
+  await mkdir(dir, { recursive: true });
+  await mkdir(ARTIFACTS, { recursive: true });
+  const room = "COMBO12";
+  await withChrome(async (send) => {
+    const shatter = await openPage(send, `http://127.0.0.1:5173/?room=${room}&role=shatter&drive=1`);
+    const builder = await openPage(send, `http://127.0.0.1:5173/?room=${room}&role=builder&drive=1`);
+    await waitFor(async () => {
+      const a = await hud(send, shatter);
+      const b = await hud(send, builder);
+      return a.count === "2/4" && b.count === "2/4" ? a : null;
+    });
+    await sleep(400);
+    const frames = [];
+    send.on((message) => {
+      if (message.method !== "Page.screencastFrame") return;
+      if (message.sessionId && message.sessionId !== shatter) return;
+      frames.push(Buffer.from(message.params.data, "base64"));
+      send("Page.screencastFrameAck", { sessionId: message.params.sessionId }, shatter).catch(() => {});
+    });
+    await send("Page.startScreencast", { format: "jpeg", quality: 55, everyNthFrame: 2 }, shatter);
+
+    await moveTo(send, shatter, 0, -1.2);
+    await moveTo(send, builder, 1.2, -0.6);
+    let slammed = false;
+    let attempts = 0;
+    const slamUntil = Date.now() + 20000;
+    while (Date.now() < slamUntil && !slammed && attempts < 5) {
+      const view = await bip(send, shatter);
+      const me = view.players.find((player) => player.local);
+      if (!me) {
+        await sleep(150);
+        continue;
+      }
+      const minion = [...view.minions]
+        .filter((item) => item.z > me.z + 0.5)
+        .sort((a, b) => Math.hypot(a.x - me.x, a.z - me.z) - Math.hypot(b.x - me.x, b.z - me.z))[0];
+      if (!minion || Math.hypot(minion.x - me.x, minion.z - me.z) > 2.4) {
+        await sleep(150);
+        continue;
+      }
+      attempts += 1;
+      await moveTo(send, builder, minion.x, minion.z - 0.35);
+      await moveTo(send, shatter, minion.x - 1, minion.z - 1.05);
+      const live = await bip(send, shatter);
+      const body = live.minions.find((item) => item.id === minion.id) ?? live.minions[0];
+      const caster = live.players.find((player) => player.local);
+      if (!body || !caster) continue;
+      await castAt(send, builder, body.x, body.z + 0.95);
+      await castAt(send, shatter, caster.x + 1.4, caster.z);
+      await sleep(1000);
+      slammed = (await seen(send, shatter)).includes("slam");
+    }
+    if (!slammed) {
+      const view = await bip(send, shatter);
+      throw new Error(`slam missing ${JSON.stringify({ seen: view.seen, minions: view.minions, combos: view.combos })}`);
+    }
+    await sleep(400);
+    await screenshot(send, shatter, path.join(dir, "slam.png"));
+
+    await evaluate(send, builder, `window.__bipRole("ember")`);
+    await sleep(1000);
+    const here = (await bip(send, shatter)).players.find((player) => player.local);
+    await castAt(send, shatter, here.x + 1.6, here.z);
+    await sleep(300);
+    const edge = pitEdge((await bip(send, shatter)).tiles);
+    if (!edge) throw new Error("lava pit did not open");
+    await moveTo(send, builder, edge.x, edge.z - 1.2);
+    await castAt(send, builder, edge.x, edge.z);
+    await sleep(700);
+    if (!(await seen(send, shatter)).includes("lava")) {
+      const view = await bip(send, shatter);
+      throw new Error(`lava missing ${JSON.stringify({ seen: view.seen, combos: view.combos })}`);
+    }
+    await screenshot(send, shatter, path.join(dir, "lava.png"));
+
+    await moveTo(send, shatter, 5.5, -1.6);
+    await moveTo(send, builder, 5.5, 1.5);
+    const pileUntil = Date.now() + 12000;
+    while (Date.now() < pileUntil) {
+      const view = await bip(send, shatter);
+      const piled = view.minions.some((minion) => Math.hypot(minion.x - 5.5, minion.z + 1.6) < 0.7);
+      if (piled) break;
+      await sleep(200);
+    }
+    await castAt(send, builder, 5.5, -1.5);
+    await evaluate(send, shatter, `window.__bipMove(0, 1)`);
+    await sleep(450);
+    await evaluate(send, builder, `window.__bipRole("builder")`);
+    await sleep(200);
+    await castAt(send, builder, 5.5, -0.5);
+    await sleep(400);
+    const raised = await bip(send, builder);
+    const aimTile = cellTile(raised.tiles, 5.5, -0.5);
+    if (aimTile !== 2) {
+      const caster = raised.players.find((player) => player.local);
+      throw new Error(
+        `wall missing ${JSON.stringify({ role: caster?.role, x: caster?.x, z: caster?.z, aimTile })}`,
+      );
+    }
+    await moveTo(send, shatter, 5.5, 2.2);
+    const funnelUntil = Date.now() + 8000;
+    while (Date.now() < funnelUntil && !(await seen(send, shatter)).includes("funnel")) {
+      await sleep(200);
+    }
+    if (!(await seen(send, shatter)).includes("funnel")) {
+      const view = await bip(send, shatter);
+      throw new Error(`funnel missing ${JSON.stringify({ seen: view.seen, minions: view.minions, combos: view.combos })}`);
+    }
+    await sleep(400);
+    await screenshot(send, shatter, path.join(dir, "funnel.png"));
+    const hudState = await hud(send, shatter);
+    const comboText = await evaluate(send, shatter, `document.querySelector("#combo-label")?.textContent ?? ""`);
+    await send("Page.stopScreencast", {}, shatter);
+    await sleep(300);
+    const frameDir = path.join(dir, "frames");
+    await mkdir(frameDir, { recursive: true });
+    for (let i = 0; i < frames.length; i += 1) {
+      await writeFile(path.join(frameDir, `frame-${String(i).padStart(4, "0")}.jpg`), frames[i]);
+    }
+    const seconds = Math.max(frames.length / 12, 1);
+    const mp4 = path.join(dir, "combos-phone.mp4");
+    execFileSync(
+      "ffmpeg",
+      ["-y", "-framerate", String(frames.length / seconds), "-i", path.join(frameDir, "frame-%04d.jpg"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4],
+      { stdio: "inherit" },
+    );
+    await rm(frameDir, { recursive: true, force: true });
+    await copyFile(path.join(dir, "slam.png"), path.join(ARTIFACTS, "combo-slam.png"));
+    await copyFile(path.join(dir, "lava.png"), path.join(ARTIFACTS, "combo-lava.png"));
+    await copyFile(path.join(dir, "funnel.png"), path.join(ARTIFACTS, "combo-funnel.png"));
+    await copyFile(mp4, path.join(ARTIFACTS, "combos-phone.mp4"));
+    const report = { hud: hudState, comboText, frames: frames.length, seen: await seen(send, shatter) };
+    await writeFile(path.join(dir, "hud.json"), `${JSON.stringify(report, null, 2)}\n`);
+    console.log(JSON.stringify(report));
+  });
+}
+
 const command = process.argv[2];
-const commands = { doctor, "two-players": twoPlayers, move: moveStick, skill: skillButton, play, fps };
+const commands = { doctor, "two-players": twoPlayers, move: moveStick, skill: skillButton, play, fps, combos };
 const run = commands[command];
 if (!run) {
-  console.error("usage: drive.mjs doctor|two-players|move|skill|play|fps");
+  console.error("usage: drive.mjs doctor|two-players|move|skill|play|fps|combos");
   process.exit(2);
 }
 run().catch((error) => {
