@@ -288,6 +288,7 @@ function castBuilder(state: SimState, actor: Actor, fx: FxEvent[]): { shake: boo
     if (!inGrid(i, k)) continue;
     const index = i + k * GRID_SIZE;
     if (state.cells[index]?.t !== "ground") continue;
+    if (playerCoversCell(state, index)) continue;
     state.cells[index] = { t: "wall" };
     raised.push(index);
     const center = cellCenter(index);
@@ -478,6 +479,15 @@ function destinationBlocked(
     const dx = x - boss.x;
     const dz = z - boss.z;
     if (dx * dx + dz * dz <= reach * reach) return true;
+  }
+  return false;
+}
+
+function playerCoversCell(state: SimState, index: number): boolean {
+  const i = index % GRID_SIZE;
+  const k = Math.floor(index / GRID_SIZE);
+  for (const actor of state.actors) {
+    if (circleHitsCell(actor.x, actor.z, PLAYER_RADIUS, i, k)) return true;
   }
   return false;
 }
