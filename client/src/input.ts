@@ -1,4 +1,4 @@
-import { AIM_CANCEL } from "@bip/shared";
+import { AIM_CANCEL, aimStick } from "@bip/shared";
 
 const MOVE_KEYS = new Set(["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"]);
 const AIM_DRAG_SCALE = 1.4;
@@ -124,13 +124,19 @@ export function createInput(options: {
     const inside =
       event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom;
     if (!inside) drag.left = true;
-    // Screen-up is world -Z, the same mapping as the move stick.
-    const x = (event.clientX - drag.cx) / drag.reach;
-    const z = (event.clientY - drag.cy) / drag.reach;
-    const mag = Math.hypot(x, z);
-    const scale = mag > 1 ? 1 / mag : 1;
-    stickAim.x = x * scale;
-    stickAim.z = z * scale;
+    const view = window.visualViewport;
+    const width = view?.width ?? window.innerWidth;
+    const height = view?.height ?? window.innerHeight;
+    const originX = view?.offsetLeft ?? 0;
+    const originY = view?.offsetTop ?? 0;
+    const aimed = aimStick(event.clientX - drag.cx, event.clientY - drag.cy, {
+      left: drag.cx - originX,
+      right: originX + width - drag.cx,
+      up: drag.cy - originY,
+      down: originY + height - drag.cy,
+    }, drag.reach);
+    stickAim.x = aimed.x;
+    stickAim.z = aimed.z;
   }
 
   function onAimEnd(event: PointerEvent, release: boolean): void {

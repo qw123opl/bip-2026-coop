@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   AIM_RANGE,
   CAST_WINDUP_TICKS,
+  aimStick,
   GRID_ORIGIN,
   GRID_SIZE,
   MINION_STRIKE_DAMAGE,
@@ -55,6 +56,17 @@ test("an aim past AIM_RANGE lands at the range edge, not at the old front cell",
   for (const cell of lit) {
     assert.ok(cell.reach <= AIM_RANGE + 0.75, `fire at ${cell.reach} is past the range`);
   }
+});
+
+test("a drag to the screen edge is full aim range, including beside the skill button", () => {
+  const desired = 58.5 * 1.4;
+  const room = { left: 344.75, right: 45.25, up: 798.75, down: 45.25 };
+  const right = aimStick(room.right, 0, room, desired);
+  const down = aimStick(0, room.down, room, desired);
+  assert.ok(right.x * AIM_RANGE > AIM_RANGE - 0.01, `right edge is only ${right.x * AIM_RANGE}`);
+  assert.ok(down.z * AIM_RANGE > AIM_RANGE - 0.01, `bottom edge is only ${down.z * AIM_RANGE}`);
+  const halfway = aimStick(0, -desired / 2, { ...room, up: 700 }, desired);
+  assert.ok(Math.abs(halfway.z + 0.5) < 0.02, `open direction collapsed (${halfway.z})`);
 });
 
 test("a minion strike hits whoever stays in the circle and misses whoever left it", () => {

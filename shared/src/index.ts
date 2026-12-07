@@ -26,6 +26,7 @@ export {
   MINION_TELEGRAPH_TICKS,
   PARTICLE_CAP,
   SHAKE,
+  aimStick,
   circleHits,
   clampAim,
   planCast,

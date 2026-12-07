@@ -38,6 +38,24 @@ export function circleHits(x: number, z: number, cx: number, cz: number, radius:
   return Math.hypot(x - cx, z - cz) <= radius;
 }
 
+export type StickRoom = { left: number; right: number; up: number; down: number };
+
+/** Stick vector of length at most 1. The screen edge in the drag direction is full deflection when it is closer than `desired` pixels. */
+export function aimStick(dx: number, dy: number, room: StickRoom, desired: number): { x: number; z: number } {
+  const roomX = Math.max(1, dx >= 0 ? room.right : room.left);
+  const roomY = Math.max(1, dy >= 0 ? room.down : room.up);
+  const reachX = Math.min(Math.max(1, desired), roomX);
+  const reachY = Math.min(Math.max(1, desired), roomY);
+  let x = dx / reachX;
+  let z = dy / reachY;
+  const mag = Math.hypot(x, z);
+  if (mag > 1) {
+    x /= mag;
+    z /= mag;
+  }
+  return { x, z };
+}
+
 export function stronger(a: Impact, b: Impact): Impact {
   return a > b ? a : b;
 }
