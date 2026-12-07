@@ -610,13 +610,14 @@ function stepMinions(state: SimState, fx: FxEvent[]): Impact {
     }
     const stunned = minion.stunUntil > state.tick;
     if (stunned) {
-      minion.slide = null;
+      if (minion.slide?.by !== "wall") minion.slide = null;
       minion.telegraph = null;
     } else if (!minion.slide && !minion.telegraph && state.tick >= minion.nextAttackAt) {
       aimMinion(state, minion);
     }
     const slideLeft = minion.slide;
-    if (!stunned && slideLeft && slideLeft.ticks > 0) {
+    const wallPush = slideLeft?.by === "wall";
+    if (slideLeft && slideLeft.ticks > 0 && (!stunned || wallPush)) {
       const nextX = minion.x + slideLeft.vx;
       const nextZ = minion.z + slideLeft.vz;
       if (slideLeft.by === "shatter" && !slideLeft.tagged && hitsWall(state, nextX, nextZ)) {
