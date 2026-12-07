@@ -1,7 +1,22 @@
+import {
+  CAST_WINDUP_TICKS,
+  IMPACT,
+  MINION_ATTACK_PERIOD,
+  MINION_ATTACK_RANGE,
+  MINION_FLASH_TICKS,
+  MINION_STRIKE_DAMAGE,
+  MINION_STRIKE_RADIUS,
+  MINION_TELEGRAPH_TICKS,
+  aimAxis,
+  circleHits,
+  planCast,
+  stronger,
+  type AimPoint,
+  type Impact,
+} from "./combat";
+import { GRID_ORIGIN, GRID_SIZE, cellCenter, cellIndexAt, inGrid } from "./grid";
 import { PLAYER_RADIUS, TICK_DT, stepMovement } from "./move";
 
-export const GRID_SIZE = 16;
-export const GRID_ORIGIN = -8;
 export const FIRE_LIFE = 75;
 export const FIRE_SPREAD_AGE = 12;
 export const FIRE_SPREAD_RANGE = 3;
@@ -51,6 +66,9 @@ export type Actor = { id: string; x: number; z: number; yaw: number; role: Role;
 
 export type MinionSlide = { vx: number; vz: number; ticks: number };
 
+/** A strike circle locked at windup start and tested against positions at strikeAt. */
+export type Telegraph = { x: number; z: number; radius: number; strikeAt: number; struck: boolean };
+
 export type Minion = {
   id: number;
   x: number;
@@ -59,6 +77,9 @@ export type Minion = {
   alive: boolean;
   respawnAt: number;
   slide: MinionSlide | null;
+  nextAttackAt: number;
+  telegraph: Telegraph | null;
+  flashUntil: number;
 };
 
 export type Boss = {
@@ -71,16 +92,35 @@ export type Boss = {
   respawnAt: number;
   flashUntil: number;
   nextAttackAt: number;
-  telegraph: null | { x: number; z: number; radius: number; strikeAt: number; struck: boolean };
+  telegraph: Telegraph | null;
 };
 
-export type SimState = { tick: number; cells: Cell[]; actors: Actor[]; minions: Minion[]; boss: Boss };
+/** Cells are fixed when the cast is scheduled. Caster movement during the windup does not retarget. */
+export type ScheduledCast = {
+  actorId: string;
+  role: Role;
+  aimX: number;
+  aimZ: number;
+  cells: number[];
+  resolveAt: number;
+};
 
-export type TickCommand = { id: string; moveX: number; moveZ: number; cast: boolean };
+export type SimState = {
+  tick: number;
+  cells: Cell[];
+  actors: Actor[];
+  minions: Minion[];
+  boss: Boss;
+  casts: ScheduledCast[];
+};
 
-export type FxEvent = { x: number; z: number; amount: number; heavy: boolean; cell: number | null };
+export type TickCommand = { id: string; moveX: number; moveZ: number; cast: boolean; aim?: AimPoint | null };
 
-export type TickResult = { state: SimState; fx: FxEvent[]; shake: boolean };
+export type FxKind = "shatter" | "ember" | "builder" | "strike" | "pit";
+
+export type FxEvent = { x: number; z: number; amount: number; heavy: boolean; cell: number | null; kind?: FxKind };
+
+export type TickResult = { state: SimState; fx: FxEvent[]; impact: Impact };
 
 export type TileCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
@@ -119,6 +159,9 @@ export function createMatch(): SimState {
       alive: true,
       respawnAt: 0,
       slide: null,
+      nextAttackAt: 0,
+      telegraph: null,
+      flashUntil: 0,
     })),
     boss: {
       x: BOSS_SPAWN_X,
@@ -132,6 +175,7 @@ export function createMatch(): SimState {
       nextAttackAt: BOSS_ATTACK_PERIOD,
       telegraph: null,
     },
+    casts: [],
   };
 }
 
@@ -157,7 +201,7 @@ export function setActorRole(state: SimState, id: string, role: Role): SimState 
 export function simulateTick(state: SimState, commands: TickCommand[]): TickResult {
   const next = cloneState(state);
   const fx: FxEvent[] = [];
-  let shake = false;
+  let impact: Impact = IMPACT.none;
   next.tick += 1;
   const tick = next.tick;
   recoverCells(next);
@@ -186,24 +230,31 @@ export function simulateTick(state: SimState, commands: TickCommand[]): TickResu
     }
     if (!command?.cast || actor.cd[actor.role] !== 0) continue;
     actor.cd[actor.role] = SKILL_COOLDOWN;
-    const cast = applyCast(next, actor, fx);
-    if (cast.shake) shake = true;
+    const isPit = (index: number) => next.cells[index]?.t === "pit";
+    const plan = planCast(actor.role, actor.x, actor.z, actor.yaw, command.aim ?? null, isPit);
+    next.casts.push({
+      actorId: actor.id,
+      role: actor.role,
+      aimX: plan.aimX,
+      aimZ: plan.aimZ,
+      cells: plan.cells,
+      resolveAt: tick + CAST_WINDUP_TICKS,
+    });
   }
+
+  impact = stronger(impact, resolveCasts(next, fx));
 
   if (bossOnFire(next) && tick % FIRE_DAMAGE_PERIOD === 0) {
     if (hurtBoss(next.boss, FIRE_DAMAGE, tick)) {
-      fx.push({ x: next.boss.x, z: next.boss.z, amount: FIRE_DAMAGE, heavy: false, cell: null });
+      fx.push({ x: next.boss.x, z: next.boss.z, amount: FIRE_DAMAGE, heavy: false, cell: null, kind: "ember" });
     }
   }
 
-  stepMinions(next);
-  if (resolveBossPit(next, fx)) shake = true;
+  impact = stronger(impact, stepMinions(next, fx));
+  if (resolveBossPit(next, fx)) impact = stronger(impact, IMPACT.pit);
+  impact = stronger(impact, stepBoss(next, fx));
 
-  const bossFx = stepBoss(next);
-  fx.push(...bossFx.fx);
-  if (bossFx.shake) shake = true;
-
-  return { state: next, fx, shake };
+  return { state: next, fx, impact };
 }
 
 export function encodeTiles(cells: Cell[], tick = 0): TileCode[] {
@@ -226,6 +277,10 @@ function cellWarns(until: number, tick: number): boolean {
   return until - tick <= PIT_WARN_TICKS && until - tick > 0;
 }
 
+export function isPitTile(tile: TileCode | undefined): boolean {
+  return tile === 1 || tile === 6;
+}
+
 export function blockedAt(
   tiles: readonly TileCode[],
   x: number,
@@ -237,10 +292,7 @@ export function blockedAt(
     x,
     z,
     radius,
-    (i, k) => {
-      const tile = tiles[i + k * GRID_SIZE];
-      return tile === 1 || tile === 6;
-    },
+    (i, k) => isPitTile(tiles[i + k * GRID_SIZE]),
     (i, k) => tiles[i + k * GRID_SIZE] === 2,
     boss,
   );
@@ -287,98 +339,97 @@ function ignite(cells: Cell[], index: number, tick: number, source: number): boo
   return true;
 }
 
-function applyCast(state: SimState, actor: Actor, fx: FxEvent[]): { shake: boolean } {
-  if (actor.role === "shatter") return castShatter(state, actor, fx);
-  if (actor.role === "ember") return castEmber(state, actor, fx);
-  return castBuilder(state, actor, fx);
+function resolveCasts(state: SimState, fx: FxEvent[]): Impact {
+  let impact: Impact = IMPACT.none;
+  const waiting: ScheduledCast[] = [];
+  for (const cast of state.casts) {
+    if (cast.resolveAt > state.tick) {
+      waiting.push(cast);
+      continue;
+    }
+    const caster = state.actors.find((actor) => actor.id === cast.actorId);
+    if (caster) impact = stronger(impact, applyCast(state, cast, caster, fx));
+  }
+  state.casts = waiting;
+  return impact;
 }
 
-function castShatter(state: SimState, actor: Actor, fx: FxEvent[]): { shake: boolean } {
-  const targets = cellsAhead(actor, [1, 2]);
+function applyCast(state: SimState, cast: ScheduledCast, caster: Actor, fx: FxEvent[]): Impact {
+  if (cast.role === "shatter") return castShatter(state, cast.cells, caster, fx);
+  if (cast.role === "ember") return castEmber(state, cast.cells, fx);
+  return castBuilder(state, cast.cells, caster, fx);
+}
+
+function castShatter(state: SimState, targets: number[], caster: Actor, fx: FxEvent[]): Impact {
   const until = state.tick + PIT_RECOVER_TICKS;
   const opened: number[] = [];
   for (const index of targets) {
     if (!toPit(state.cells, index, until)) continue;
     opened.push(index);
     const center = cellCenter(index);
-    fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: index });
+    fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: index, kind: "shatter" });
   }
   buryMinions(state);
-  knockMinions(state, actor, opened);
+  knockMinions(state, caster, opened);
   let overlaps = false;
   for (const index of targets) {
     if (bossHitsCell(state.boss, index)) overlaps = true;
   }
-  if (!overlaps || !hurtBoss(state.boss, SHATTER_DAMAGE, state.tick)) return { shake: false };
+  if (!overlaps || !hurtBoss(state.boss, SHATTER_DAMAGE, state.tick)) return IMPACT.none;
   fx.push({
     x: state.boss.x,
     z: state.boss.z,
     amount: SHATTER_DAMAGE,
     heavy: true,
     cell: null,
+    kind: "shatter",
   });
-  return { shake: true };
+  return IMPACT.heavy;
 }
 
-function castEmber(state: SimState, actor: Actor, fx: FxEvent[]): { shake: boolean } {
-  const index = cellsAhead(actor, [1])[0];
-  if (index === undefined) return { shake: false };
-  if (!ignite(state.cells, index, state.tick, index)) return { shake: false };
+function castEmber(state: SimState, targets: number[], fx: FxEvent[]): Impact {
+  const index = targets[0];
+  if (index === undefined) return IMPACT.none;
+  if (!ignite(state.cells, index, state.tick, index)) return IMPACT.none;
   const center = cellCenter(index);
-  fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: index });
-  return { shake: false };
+  fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: index, kind: "ember" });
+  return IMPACT.none;
 }
 
-function castBuilder(state: SimState, actor: Actor, fx: FxEvent[]): { shake: boolean } {
-  const ahead = cellsAhead(actor, [1])[0];
-  if (ahead === undefined) return { shake: false };
-  const cell = state.cells[ahead];
-  if (!cell) return { shake: false };
-  if (cell.t === "pit") {
-    const { di, dk } = cardinal(actor.yaw);
-    let i = ahead % GRID_SIZE;
-    let k = Math.floor(ahead / GRID_SIZE);
-    for (let step = 0; step < 3; step += 1) {
-      if (!inGrid(i, k)) break;
-      const index = i + k * GRID_SIZE;
+/** A pit under the first planned cell bridges the planned line. Otherwise the planned cells rise as walls. */
+function castBuilder(state: SimState, targets: number[], caster: Actor, fx: FxEvent[]): Impact {
+  const first = targets[0];
+  if (first === undefined) return IMPACT.none;
+  if (state.cells[first]?.t === "pit") {
+    for (const index of targets) {
       const pit = state.cells[index];
       if (pit?.t !== "pit") break;
       state.cells[index] = { t: "bridge", fire: null, until: pit.until };
       const center = cellCenter(index);
-      fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: index });
-      i += di;
-      k += dk;
+      fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: index, kind: "builder" });
     }
-    return { shake: false };
+    return IMPACT.none;
   }
-  if (cell.t !== "ground") return { shake: false };
-  const { di, dk } = cardinal(actor.yaw);
-  const pi = -dk;
-  const pk = di;
-  const ci = ahead % GRID_SIZE;
-  const ck = Math.floor(ahead / GRID_SIZE);
+  if (state.cells[first]?.t !== "ground") return IMPACT.none;
   const raised: number[] = [];
-  for (const step of [-1, 0, 1]) {
-    const i = ci + pi * step;
-    const k = ck + pk * step;
-    if (!inGrid(i, k)) continue;
-    const index = i + k * GRID_SIZE;
+  for (const index of targets) {
     if (state.cells[index]?.t !== "ground") continue;
     if (playerCoversCell(state, index)) continue;
     state.cells[index] = { t: "wall" };
     raised.push(index);
     const center = cellCenter(index);
-    fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: index });
+    fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: index, kind: "builder" });
   }
-  pushMinionsFromWalls(state, actor, raised);
+  const center = cellCenter(first);
+  pushMinionsFromWalls(state, aimAxis(center.x - caster.x, center.z - caster.z, caster.yaw), raised);
   let damaged = false;
   for (const index of raised) {
     if (damaged || !bossHitsCell(state.boss, index)) continue;
     if (!hurtBoss(state.boss, WALL_DAMAGE, state.tick)) continue;
     damaged = true;
-    fx.push({ x: state.boss.x, z: state.boss.z, amount: WALL_DAMAGE, heavy: true, cell: null });
+    fx.push({ x: state.boss.x, z: state.boss.z, amount: WALL_DAMAGE, heavy: true, cell: null, kind: "builder" });
   }
-  return { shake: damaged };
+  return damaged ? IMPACT.heavy : IMPACT.none;
 }
 
 function toPit(cells: Cell[], index: number, until: number): boolean {
@@ -421,11 +472,12 @@ function knockMinions(state: SimState, actor: Actor, opened: number[]): void {
       ticks: KNOCK_TICKS,
     };
     minion.yaw = Math.atan2(dir.x, dir.z);
+    minion.flashUntil = state.tick + MINION_FLASH_TICKS;
   }
 }
 
-function pushMinionsFromWalls(state: SimState, actor: Actor, raised: number[]): void {
-  const { di, dk } = cardinal(actor.yaw);
+function pushMinionsFromWalls(state: SimState, push: { di: number; dk: number }, raised: number[]): void {
+  const { di, dk } = push;
   for (const minion of state.minions) {
     if (!minion.alive) continue;
     let covered = false;
@@ -441,16 +493,19 @@ function pushMinionsFromWalls(state: SimState, actor: Actor, raised: number[]): 
       ticks: KNOCK_TICKS,
     };
     minion.yaw = Math.atan2(di, dk);
+    minion.flashUntil = state.tick + MINION_FLASH_TICKS;
   }
 }
 
-function stepMinions(state: SimState): void {
+function stepMinions(state: SimState, fx: FxEvent[]): Impact {
   const target = nearestActor(state);
+  let impact: Impact = IMPACT.none;
   for (const minion of state.minions) {
     if (!minion.alive) {
       if (state.tick >= minion.respawnAt) reviveMinion(state, minion);
       continue;
     }
+    if (!minion.slide && !minion.telegraph && state.tick >= minion.nextAttackAt) aimMinion(state, minion);
     const slideLeft = minion.slide;
     if (slideLeft && slideLeft.ticks > 0) {
       const moved = slide(minion.x, minion.z, slideLeft.vx, slideLeft.vz, outsideGrid);
@@ -467,7 +522,7 @@ function stepMinions(state: SimState): void {
           }
         }
       }
-    } else if (target) {
+    } else if (target && !minion.telegraph) {
       const dx = target.x - minion.x;
       const dz = target.z - minion.z;
       const dist = Math.hypot(dx, dz);
@@ -480,8 +535,48 @@ function stepMinions(state: SimState): void {
         minion.z = moved.z;
       }
     }
+    const mark = minion.telegraph;
+    if (mark && !mark.struck && state.tick >= mark.strikeAt) {
+      minion.flashUntil = state.tick + MINION_FLASH_TICKS;
+      if (strike(state, mark, MINION_STRIKE_DAMAGE, false, fx)) impact = stronger(impact, IMPACT.light);
+    }
+    if (mark?.struck && state.tick >= mark.strikeAt + BOSS_STRIKE_LINGER) minion.telegraph = null;
     if (centerIsPit(state, minion.x, minion.z)) killMinion(state, minion);
   }
+  return impact;
+}
+
+function aimMinion(state: SimState, minion: Minion): void {
+  let prey: Actor | null = null;
+  let best = MINION_ATTACK_RANGE;
+  for (const actor of state.actors) {
+    const dist = Math.hypot(actor.x - minion.x, actor.z - minion.z);
+    if (dist > best) continue;
+    best = dist;
+    prey = actor;
+  }
+  if (!prey) return;
+  minion.telegraph = {
+    x: prey.x,
+    z: prey.z,
+    radius: MINION_STRIKE_RADIUS,
+    strikeAt: state.tick + MINION_TELEGRAPH_TICKS,
+    struck: false,
+  };
+  minion.nextAttackAt = state.tick + MINION_ATTACK_PERIOD;
+  if (best > 0.001) minion.yaw = Math.atan2(prey.x - minion.x, prey.z - minion.z);
+}
+
+/** Marks the telegraph struck and returns whether any actor stood inside it. Actors are not moved. */
+function strike(state: SimState, mark: Telegraph, amount: number, heavy: boolean, fx: FxEvent[]): boolean {
+  mark.struck = true;
+  let hit = false;
+  for (const actor of state.actors) {
+    if (!circleHits(actor.x, actor.z, mark.x, mark.z, mark.radius)) continue;
+    fx.push({ x: actor.x, z: actor.z, amount, heavy, cell: null, kind: "strike" });
+    hit = true;
+  }
+  return hit;
 }
 
 function reviveMinion(state: SimState, minion: Minion): void {
@@ -492,6 +587,8 @@ function reviveMinion(state: SimState, minion: Minion): void {
   minion.alive = true;
   minion.respawnAt = 0;
   minion.slide = null;
+  minion.telegraph = null;
+  minion.flashUntil = 0;
 }
 
 function edgeSpawn(state: SimState, selfId: number): { x: number; z: number } {
@@ -516,6 +613,7 @@ function edgeSpawn(state: SimState, selfId: number): { x: number; z: number } {
 function killMinion(state: SimState, minion: Minion): void {
   minion.alive = false;
   minion.slide = null;
+  minion.telegraph = null;
   minion.respawnAt = state.tick + MINION_RESPAWN_TICKS;
 }
 
@@ -529,7 +627,7 @@ function resolveBossPit(state: SimState, fx: FxEvent[]): boolean {
   const boss = state.boss;
   if (!boss.alive || !centerIsPit(state, boss.x, boss.z)) return false;
   if (!hurtBoss(boss, BOSS_PIT_DAMAGE, state.tick)) return false;
-  fx.push({ x: boss.x, z: boss.z, amount: BOSS_PIT_DAMAGE, heavy: true, cell: null });
+  fx.push({ x: boss.x, z: boss.z, amount: BOSS_PIT_DAMAGE, heavy: true, cell: null, kind: "pit" });
   if (!boss.alive) return true;
   const spot = nearestFloor(state, boss.x, boss.z);
   if (!spot) return true;
@@ -582,12 +680,11 @@ function minionProbe(state: SimState): (x: number, z: number) => boolean {
     );
 }
 
-function stepBoss(state: SimState): { fx: FxEvent[]; shake: boolean } {
+function stepBoss(state: SimState, fx: FxEvent[]): Impact {
   const boss = state.boss;
-  const fx: FxEvent[] = [];
-  let shake = false;
+  let impact: Impact = IMPACT.none;
   if (!boss.alive) {
-    if (state.tick < boss.respawnAt) return { fx, shake };
+    if (state.tick < boss.respawnAt) return impact;
     reviveBoss(boss, state.tick);
   }
 
@@ -628,18 +725,12 @@ function stepBoss(state: SimState): { fx: FxEvent[]; shake: boolean } {
 
   const telegraph = boss.telegraph;
   if (telegraph && !telegraph.struck && state.tick >= telegraph.strikeAt) {
-    telegraph.struck = true;
-    for (const actor of state.actors) {
-      const dist = Math.hypot(actor.x - telegraph.x, actor.z - telegraph.z);
-      if (dist > telegraph.radius) continue;
-      fx.push({ x: actor.x, z: actor.z, amount: PLAYER_STRIKE_DAMAGE, heavy: true, cell: null });
-      shake = true;
-    }
+    if (strike(state, telegraph, PLAYER_STRIKE_DAMAGE, true, fx)) impact = IMPACT.heavy;
   }
   if (boss.telegraph && boss.telegraph.struck && state.tick >= boss.telegraph.strikeAt + BOSS_STRIKE_LINGER) {
     boss.telegraph = null;
   }
-  return { fx, shake };
+  return impact;
 }
 
 function reviveBoss(boss: Boss, tick: number): void {
@@ -786,48 +877,10 @@ function bossHitsCell(boss: Boss, index: number): boolean {
   return Math.hypot(boss.x - center.x, boss.z - center.z) < BOSS_RADIUS + 0.5;
 }
 
-function cellsAhead(actor: Actor, steps: number[]): number[] {
-  const i = Math.floor(actor.x - GRID_ORIGIN);
-  const k = Math.floor(actor.z - GRID_ORIGIN);
-  const { di, dk } = cardinal(actor.yaw);
-  const indexes: number[] = [];
-  for (const step of steps) {
-    const ni = i + di * step;
-    const nk = k + dk * step;
-    if (!inGrid(ni, nk)) continue;
-    indexes.push(ni + nk * GRID_SIZE);
-  }
-  return indexes;
-}
-
-function cardinal(yaw: number): { di: number; dk: number } {
-  const sx = Math.sin(yaw);
-  const sz = Math.cos(yaw);
-  if (Math.abs(sz) >= Math.abs(sx)) return { di: 0, dk: sz >= 0 ? 1 : -1 };
-  return { di: sx >= 0 ? 1 : -1, dk: 0 };
-}
-
-function cellIndexAt(x: number, z: number): number | null {
-  const i = Math.floor(x - GRID_ORIGIN);
-  const k = Math.floor(z - GRID_ORIGIN);
-  if (!inGrid(i, k)) return null;
-  return i + k * GRID_SIZE;
-}
-
-function cellCenter(index: number): { x: number; z: number } {
-  const i = index % GRID_SIZE;
-  const k = Math.floor(index / GRID_SIZE);
-  return { x: GRID_ORIGIN + i + 0.5, z: GRID_ORIGIN + k + 0.5 };
-}
-
 function manhattan(a: number, b: number): number {
   const ai = a % GRID_SIZE;
   const ak = Math.floor(a / GRID_SIZE);
   const bi = b % GRID_SIZE;
   const bk = Math.floor(b / GRID_SIZE);
   return Math.abs(ai - bi) + Math.abs(ak - bk);
-}
-
-function inGrid(i: number, k: number): boolean {
-  return i >= 0 && k >= 0 && i < GRID_SIZE && k < GRID_SIZE;
 }

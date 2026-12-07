@@ -2,7 +2,6 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import {
-  BOSS_STRIKE_RADIUS,
   MAX_PLAYERS,
   SKILL_FLASH_TICKS,
   TICK_RATE,
@@ -14,16 +13,21 @@ import {
   removeActor,
   setActorRole,
   simulateTick,
+  type AimPoint,
   type BossView,
+  type CastView,
   type ClientMessage,
   type FxEvent,
+  type Impact,
   type PlayerState,
   type MinionView,
   type Role,
   type ServerMessage,
   type SimState,
   type SkillSlot,
+  type Telegraph,
   type TickCommand,
+  type WindupView,
 } from "@bip/shared";
 
 const ROOM_PATTERN = /^[A-Za-z0-9]{2,8}$/;
@@ -53,6 +57,8 @@ type Player = {
   accepted: number;
   queue: Command[];
   pending: 0 | SkillSlot;
+  /** Ground point sent with the pending skill. Null casts along facing. */
+  pendingAim: AimPoint | null;
   skill: 0 | SkillSlot;
   skillUntil: number;
   inputsInWindow: number;
@@ -64,7 +70,7 @@ type Room = {
   code: string;
   sim: SimState;
   fx: FxEvent[];
-  shake: boolean;
+  impact: Impact;
   players: Map<string, Player>;
 };
 
@@ -131,6 +137,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
         existing.seq = 0;
         existing.accepted = 0;
         existing.pending = 0;
+        existing.pendingAim = null;
         if (previous !== ws) previous.close();
         sendWelcome(existing, room);
         return existing;
@@ -151,6 +158,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
       accepted: 0,
       queue: [],
       pending: 0,
+      pendingAim: null,
       skill: 0,
       skillUntil: 0,
       inputsInWindow: 0,
@@ -186,6 +194,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
     player.skill = msg.slot;
     player.skillUntil = room.sim.tick + SKILL_FLASH_TICKS;
     player.pending = msg.slot;
+    player.pendingAim = msg.x !== undefined && msg.z !== undefined ? { x: msg.x, z: msg.z } : null;
   }
 
   function applyRole(player: Player, msg: Extract<ClientMessage, { t: "role" }>): void {
@@ -217,14 +226,16 @@ export function startGameServer(options: { host: string; port: number }): Promis
           moveX: command?.x ?? 0,
           moveZ: command?.z ?? 0,
           cast: player.pending === 1,
+          aim: player.pending === 1 ? player.pendingAim : null,
         });
         player.pending = 0;
+        player.pendingAim = null;
         if (command) player.seq = command.seq;
       }
       const result = simulateTick(room.sim, commands);
       room.sim = result.state;
       room.fx = result.fx;
-      room.shake = result.shake;
+      room.impact = result.impact;
       for (const player of room.players.values()) {
         if (player.skill !== 0 && room.sim.tick >= player.skillUntil) player.skill = 0;
       }
@@ -270,7 +281,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
   function getOrCreateRoom(code: string): Room {
     const existing = rooms.get(code);
     if (existing) return existing;
-    const room: Room = { code, sim: createMatch(), fx: [], shake: false, players: new Map() };
+    const room: Room = { code, sim: createMatch(), fx: [], impact: 0, players: new Map() };
     rooms.set(code, room);
     return room;
   }
@@ -342,20 +353,15 @@ function worldFields(room: Room): {
   tiles: ReturnType<typeof encodeTiles>;
   boss: BossView;
   minions: MinionView[];
+  casts: CastView[];
   fx: FxEvent[];
+  impact: Impact;
   shake: boolean;
 } {
   const boss = room.sim.boss;
-  const windup = boss.telegraph
-    ? {
-        x: round3(boss.telegraph.x),
-        z: round3(boss.telegraph.z),
-        r: BOSS_STRIKE_RADIUS,
-        phase: boss.telegraph.struck ? ("strike" as const) : ("windup" as const),
-      }
-    : null;
+  const tick = room.sim.tick;
   return {
-    tiles: encodeTiles(room.sim.cells, room.sim.tick),
+    tiles: encodeTiles(room.sim.cells, tick),
     minions: room.sim.minions
       .filter((minion) => minion.alive)
       .map((minion) => ({
@@ -363,6 +369,8 @@ function worldFields(room: Room): {
         x: round3(minion.x),
         z: round3(minion.z),
         yaw: round3(minion.yaw),
+        flash: minion.flashUntil >= tick,
+        windup: windupView(minion.telegraph),
       })),
     boss: {
       x: round3(boss.x),
@@ -371,12 +379,25 @@ function worldFields(room: Room): {
       hp: boss.hp,
       maxHp: boss.maxHp,
       alive: boss.alive,
-      flash: boss.flashUntil >= room.sim.tick,
-      windup,
+      flash: boss.flashUntil >= tick,
+      windup: windupView(boss.telegraph),
     },
+    casts: room.sim.casts.map((cast) => ({
+      id: cast.actorId,
+      role: cast.role,
+      x: round3(cast.aimX),
+      z: round3(cast.aimZ),
+      cells: cast.cells,
+    })),
     fx: room.fx,
-    shake: room.shake,
+    impact: room.impact,
+    shake: room.impact > 0,
   };
+}
+
+function windupView(mark: Telegraph | null): WindupView | null {
+  if (!mark) return null;
+  return { x: round3(mark.x), z: round3(mark.z), r: mark.radius, phase: mark.struck ? "strike" : "windup" };
 }
 
 function round3(value: number): number {
@@ -446,8 +467,12 @@ function parseClientMessage(data: RawData): ClientMessage | null {
   }
   if (kind === "skill") {
     const slot = (value as { slot?: unknown }).slot;
+    const x = (value as { x?: unknown }).x;
+    const z = (value as { z?: unknown }).z;
     if (!isSkillSlot(slot)) return null;
-    return { t: "skill", slot };
+    if (x !== undefined && !isFiniteNumber(x)) return null;
+    if (z !== undefined && !isFiniteNumber(z)) return null;
+    return { t: "skill", slot, ...(isFiniteNumber(x) && isFiniteNumber(z) ? { x, z } : {}) };
   }
   if (kind === "role") {
     const role = (value as { role?: unknown }).role;
@@ -457,6 +482,10 @@ function parseClientMessage(data: RawData): ClientMessage | null {
     return { t: "role", role: parsed };
   }
   return null;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
 function parseRole(value: string): Role | undefined {

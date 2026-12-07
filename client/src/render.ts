@@ -10,26 +10,50 @@ import {
   InstancedMesh,
   Mesh,
   MeshBasicMaterial,
+  MeshLambertMaterial,
   NoToneMapping,
   Object3D,
   PerspectiveCamera,
+  Plane,
+  PlaneGeometry,
+  Raycaster,
   RingGeometry,
   Scene,
   SRGBColorSpace,
   TorusGeometry,
+  Vector2,
   Vector3,
   WebGLRenderer,
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { GRID_ORIGIN, GRID_SIZE, MAX_PLAYERS } from "@bip/shared";
+import {
+  GRID_ORIGIN,
+  GRID_SIZE,
+  HITSTOP_MS,
+  MAX_PLAYERS,
+  MINION_COUNT,
+  MINION_SPEED,
+  SHAKE,
+  TICK_DT,
+  type AimPoint,
+  type CastView,
+  type FxKind,
+  type Impact,
+  type Role,
+  type WindupView,
+} from "@bip/shared";
 import type { RenderFrame } from "./net.ts";
+import { createParticles, type Burst } from "./particles.ts";
 import {
   FIRE,
   FIRE_CORE,
   INK,
+  IVORY,
+  OCHRE,
   RIM_FLASH,
   SKY,
   VOID,
+  VEST,
   WALL,
   WALL_LIT,
   WOOD,
@@ -44,6 +68,13 @@ import { buildScenery } from "./scenery.ts";
 const PITCH = (50 * Math.PI) / 180;
 const CELL_COUNT = GRID_SIZE * GRID_SIZE;
 const FLOOR_Y = 0.19;
+const MARK_Y = 0.15;
+const SHAKE_MS = 150;
+const SHAKE_AMPLITUDE: Record<Impact, number> = { 0: 0, 1: SHAKE.light, 2: SHAKE.heavy, 3: SHAKE.pit };
+const BURSTS: Record<FxKind, Burst> = { shatter: "debris", ember: "spark", builder: "dust", strike: "flash", pit: "flash" };
+const CAST_TINT: Record<Role, number> = { shatter: OCHRE, ember: FIRE, builder: VEST };
+/** A knocked minion moves several walk steps per tick. Two snapshots in one frame stay under this. */
+const DUST_JUMP = MINION_SPEED * TICK_DT * 3;
 
 type Avatar = {
   hero: Hero;
@@ -51,7 +82,9 @@ type Avatar = {
 };
 
 export function createWorld(canvas: HTMLCanvasElement): {
-  frame: (dt: number, view: RenderFrame) => void;
+  frame: (dt: number, view: RenderFrame, preview: readonly number[]) => void;
+  groundAt: (clientX: number, clientY: number) => AimPoint | null;
+  setReducedShake: (reduced: boolean) => void;
   dispose: () => void;
 } {
   const scene = new Scene();
@@ -77,11 +110,14 @@ export function createWorld(canvas: HTMLCanvasElement): {
 
   buildScenery(scene);
   const terrain = createTerrain(scene);
+  const marks = createCellMarks(scene);
   const boss = createBoss();
   boss.group.visible = false;
   scene.add(boss.group);
-  const minions = createMinions(scene);
+  const particles = createParticles(scene);
+  const minions = createMinions(scene, particles.puff);
   const telegraph = createTelegraph(scene);
+  const minionDiscs = Array.from({ length: MINION_COUNT }, () => createTelegraph(scene));
   const avatars = createAvatars(scene);
   const floaters = createFloaters();
   const flashes = new Map<number, number>();
@@ -89,9 +125,18 @@ export function createWorld(canvas: HTMLCanvasElement): {
   const desired = new Vector3();
   const look = new Vector3();
   const base = new Vector3();
+  const ray = new Raycaster();
+  const floor = new Plane(new Vector3(0, 1, 0), -FLOOR_Y);
+  const pointer = new Vector2();
+  const hit = new Vector3();
   let followId: string | null = null;
   let hasFramed = false;
   let shakeUntil = 0;
+  let shakeAmp = 0;
+  let reducedShake = false;
+  let stopUntil = 0;
+  let stopMs = 0;
+  let heldPose = false;
   let viewW = 0;
   let viewH = 0;
   const abort = new AbortController();
@@ -101,7 +146,7 @@ export function createWorld(canvas: HTMLCanvasElement): {
   window.visualViewport?.addEventListener("resize", resize, { signal: abort.signal });
 
   return {
-    frame(dt, view) {
+    frame(dt, view, preview) {
       const now = performance.now();
       const width = canvas.clientWidth;
       const height = canvas.clientHeight;
@@ -110,13 +155,30 @@ export function createWorld(canvas: HTMLCanvasElement): {
         viewH = height;
         resize();
       }
-      noteFx(view, flashes, floaters, now);
-      if (view.shake) shakeUntil = now + 150;
+      const stop = noteFx(view, flashes, floaters, particles.burst, now);
+      if (stop > 0 && (now >= stopUntil || stop > stopMs)) {
+        stopUntil = now + stop;
+        stopMs = stop;
+      }
+      const visualDt = now < stopUntil ? 0 : dt;
+      if (view.impact > 0) {
+        const amp = SHAKE_AMPLITUDE[view.impact] * (reducedShake ? SHAKE.reducedScale : 1);
+        if (now >= shakeUntil || amp > shakeAmp) {
+          shakeAmp = amp;
+          shakeUntil = now + SHAKE_MS;
+        }
+      }
       terrain.sync(view.tiles, flashes, now);
-      syncBoss(boss, view.boss, camera);
-      minions.sync(view.minions);
-      telegraph.sync(view.boss);
-      syncAvatars(avatars, view.players);
+      marks.sync(view.casts, preview, now);
+      telegraph.sync(view.boss?.alive ? view.boss.windup : null);
+      for (let i = 0; i < minionDiscs.length; i += 1) minionDiscs[i]?.sync(view.minions[i]?.windup ?? null);
+      if (!heldPose || now >= stopUntil) {
+        syncBoss(boss, view.boss, camera);
+        minions.sync(view.minions);
+        syncAvatars(avatars, view.players);
+        heldPose = now < stopUntil;
+      }
+      particles.step(visualDt);
       const me = view.players.find((player) => player.local);
       const focusX = me?.x ?? 0;
       const focusZ = me?.z ?? 0;
@@ -135,17 +197,28 @@ export function createWorld(canvas: HTMLCanvasElement): {
         hasFramed = true;
         followId = nextFollow;
       } else {
-        base.lerp(desired, 1 - Math.exp(-8 * dt));
+        base.lerp(desired, 1 - Math.exp(-8 * visualDt));
       }
       camera.position.copy(base);
-      const shake = Math.max(0, shakeUntil - now) / 150;
+      const shake = Math.max(0, shakeUntil - now) / SHAKE_MS;
       if (shake > 0) {
-        camera.position.x += Math.sin(now * 0.045) * 0.12 * shake;
-        camera.position.z += Math.cos(now * 0.037) * 0.12 * shake;
+        camera.position.x += Math.sin(now * 0.045) * shakeAmp * shake;
+        camera.position.z += Math.cos(now * 0.037) * shakeAmp * shake;
       }
       camera.lookAt(look);
       floaters.layout(camera, width, height, now);
       renderer.render(scene, camera);
+    },
+    groundAt(clientX, clientY) {
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) return null;
+      pointer.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+      ray.setFromCamera(pointer, camera);
+      const point = ray.ray.intersectPlane(floor, hit);
+      return point ? { x: point.x, z: point.z } : null;
+    },
+    setReducedShake(reduced) {
+      reducedShake = reduced;
     },
     dispose() {
       abort.abort();
@@ -320,21 +393,39 @@ function rimGeometry(): TorusGeometry {
   return rim;
 }
 
-function createMinions(scene: Scene): { sync: (minions: RenderFrame["minions"]) => void } {
+function createMinions(
+  scene: Scene,
+  puff: (x: number, z: number) => void,
+): { sync: (minions: RenderFrame["minions"]) => void } {
   const proto = createMinion();
   const batches = proto.children.flatMap((child) => {
     if (!(child instanceof Mesh)) return [];
-    const mesh = new InstancedMesh(child.geometry, child.material, 4);
+    const source = child.material;
+    const tint = source instanceof MeshLambertMaterial ? source.color.clone() : new Color(0xffffff);
+    const mesh = new InstancedMesh(child.geometry, lambert(0xffffff), MINION_COUNT);
     mesh.frustumCulled = false;
     mesh.count = 0;
     scene.add(mesh);
-    return [mesh];
+    return [{ mesh, tint }];
   });
+  const white = new Color(0xffffff);
+  const lastX = new Float32Array(MINION_COUNT + 1);
+  const lastZ = new Float32Array(MINION_COUNT + 1);
+  const seen = new Uint8Array(MINION_COUNT + 1);
   const dummy = new Object3D();
   return {
     sync(minions) {
-      const count = Math.min(minions.length, 4);
-      for (const mesh of batches) {
+      const count = Math.min(minions.length, MINION_COUNT);
+      for (let index = 0; index < count; index += 1) {
+        const minion = minions[index];
+        if (!minion || minion.id < 0 || minion.id > MINION_COUNT) continue;
+        const jump = Math.hypot(minion.x - lastX[minion.id], minion.z - lastZ[minion.id]);
+        if (seen[minion.id] && jump > DUST_JUMP && jump < 2) puff(minion.x, minion.z);
+        seen[minion.id] = 1;
+        lastX[minion.id] = minion.x;
+        lastZ[minion.id] = minion.z;
+      }
+      for (const { mesh, tint } of batches) {
         for (let index = 0; index < count; index += 1) {
           const minion = minions[index];
           if (!minion) continue;
@@ -343,13 +434,72 @@ function createMinions(scene: Scene): { sync: (minions: RenderFrame["minions"]) 
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           mesh.setMatrixAt(index, dummy.matrix);
+          mesh.setColorAt(index, minion.flash ? white : tint);
         }
         mesh.count = count;
         mesh.visible = count > 0;
         mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       }
     },
   };
+}
+
+/** Player windup cells for everyone, plus this player's local aim preview. */
+function createCellMarks(scene: Scene): {
+  sync: (casts: readonly CastView[], preview: readonly number[], now: number) => void;
+} {
+  const square = new PlaneGeometry(0.86, 0.86);
+  square.rotateX(-Math.PI / 2);
+  const windup = new InstancedMesh(
+    square,
+    new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.62, depthWrite: false }),
+    CELL_COUNT,
+  );
+  const aim = new InstancedMesh(
+    square,
+    new MeshBasicMaterial({ color: IVORY, transparent: true, opacity: 0.42, depthWrite: false }),
+    CELL_COUNT,
+  );
+  for (const mesh of [windup, aim]) {
+    mesh.count = 0;
+    mesh.frustumCulled = false;
+    scene.add(mesh);
+  }
+  const dummy = new Object3D();
+  const tint = new Color();
+  return {
+    sync(casts, preview, now) {
+      const pulse = 0.82 + 0.18 * Math.sin(now * 0.03);
+      let n = 0;
+      for (const cast of casts) {
+        tint.setHex(CAST_TINT[cast.role]);
+        for (const cell of cast.cells) {
+          if (n >= CELL_COUNT) break;
+          place(windup, n, cell, pulse);
+          windup.setColorAt(n, tint);
+          n += 1;
+        }
+      }
+      commit(windup, n);
+      let m = 0;
+      for (const cell of preview) {
+        if (m >= CELL_COUNT) break;
+        place(aim, m, cell, 1);
+        m += 1;
+      }
+      commit(aim, m);
+    },
+  };
+
+  function place(mesh: InstancedMesh, index: number, cell: number, scale: number): void {
+    const center = cellCenter(cell);
+    dummy.position.set(center.x, MARK_Y, center.z);
+    dummy.rotation.set(0, 0, 0);
+    dummy.scale.set(scale, 1, scale);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(index, dummy.matrix);
+  }
 }
 
 function syncBoss(
@@ -371,7 +521,7 @@ function syncBoss(
   boss.bar.quaternion.copy(camera.quaternion);
 }
 
-function createTelegraph(scene: Scene): { sync: (boss: RenderFrame["boss"]) => void } {
+function createTelegraph(scene: Scene): { sync: (windup: WindupView | null) => void } {
   const fillMat = new MeshBasicMaterial({
     color: YELLOW,
     transparent: true,
@@ -391,8 +541,7 @@ function createTelegraph(scene: Scene): { sync: (boss: RenderFrame["boss"]) => v
   group.visible = false;
   scene.add(group);
   return {
-    sync(boss) {
-      const windup = boss?.alive ? boss.windup : null;
+    sync(windup) {
       if (!windup) {
         group.visible = false;
         return;
@@ -450,19 +599,26 @@ function createFloaters(): {
   };
 }
 
+/** Returns the hitstop in ms the strongest damage event in this frame asks for, or 0. */
 function noteFx(
   view: RenderFrame,
   flashes: Map<number, number>,
   floaters: ReturnType<typeof createFloaters>,
+  burst: (kind: Burst, x: number, y: number, z: number) => void,
   now: number,
-): void {
+): number {
+  let stop = 0;
   for (const event of view.fx) {
     if (event.cell !== null) flashes.set(event.cell, now + 120);
     floaters.push(event.x, event.z, event.amount, event.heavy, now);
+    if (event.kind) burst(BURSTS[event.kind], event.x, event.amount > 0 ? 1 : 0.3, event.z);
+    if (event.amount <= 0) continue;
+    stop = Math.max(stop, event.heavy || event.kind === "pit" ? HITSTOP_MS.heavy : HITSTOP_MS.light);
   }
   for (const [cell, until] of flashes) {
     if (until <= now) flashes.delete(cell);
   }
+  return stop;
 }
 
 function batch(geometry: InstancedMesh["geometry"], material: InstancedMesh["material"]): InstancedMesh {
