@@ -1,6 +1,7 @@
-import type { FxEvent, Role, TileCode } from "./sim";
+import type { Impact } from "./combat";
+import type { FxEvent, FxKind, Role, TileCode } from "./sim";
 
-export type { FxEvent, Role, TileCode };
+export type { FxEvent, FxKind, Role, TileCode };
 export {
   ARENA_HALF,
   MOVE_SPEED,
@@ -96,6 +97,8 @@ export type PlayerState = {
   cd: number;
 };
 
+export type WindupView = { x: number; z: number; r: number; phase: "windup" | "strike" };
+
 export type BossView = {
   x: number;
   z: number;
@@ -104,16 +107,19 @@ export type BossView = {
   maxHp: number;
   alive: boolean;
   flash: boolean;
-  windup: null | { x: number; z: number; r: number; phase: "windup" | "strike" };
+  windup: WindupView | null;
 };
+
+/** A player cast still in its windup. `id` is the caster. */
+export type CastView = { id: string; role: Role; x: number; z: number; cells: number[] };
 
 export type ClientMessage =
   | { t: "join"; room?: string; resume?: string; role?: Role }
   | { t: "input"; seq: number; x: number; z: number }
-  | { t: "skill"; slot: SkillSlot }
+  | { t: "skill"; slot: SkillSlot; x?: number; z?: number }
   | { t: "role"; role: Role };
 
-export type MinionView = { id: number; x: number; z: number; yaw: number };
+export type MinionView = { id: number; x: number; z: number; yaw: number; flash: boolean; windup: WindupView | null };
 
 export type ServerMessage =
   | {
@@ -128,7 +134,10 @@ export type ServerMessage =
       tiles: TileCode[];
       boss: BossView;
       minions: MinionView[];
+      casts: CastView[];
       fx: FxEvent[];
+      impact: Impact;
+      /** Same as impact > 0. Kept for readers that predate impact. */
       shake: boolean;
     }
   | {
@@ -139,7 +148,10 @@ export type ServerMessage =
       tiles: TileCode[];
       boss: BossView;
       minions: MinionView[];
+      casts: CastView[];
       fx: FxEvent[];
+      impact: Impact;
+      /** Same as impact > 0. Kept for readers that predate impact. */
       shake: boolean;
     }
   | { t: "reject"; reason: "full" | "bad_room" };

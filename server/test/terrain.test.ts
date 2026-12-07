@@ -11,6 +11,7 @@ import {
   BOSS_SPAWN_X,
   BOSS_SPAWN_Z,
   BOSS_WINDUP,
+  CAST_WINDUP_TICKS,
   FIRE_DAMAGE,
   GRID_ORIGIN,
   GRID_SIZE,
@@ -53,6 +54,7 @@ test("shatter opens the two cells ahead and a following move stays out of the pi
   let state = createMatch();
   state = addActor(state, actor("a", 0.5, 0.5, FACE_X, "shatter"));
   state = step(state, [{ id: "a", moveX: 0, moveZ: 0, cast: true }]);
+  state = windup(state);
   assert.equal(state.cells[indexAt(1.5, 0.5)]?.t, "pit");
   assert.equal(state.cells[indexAt(2.5, 0.5)]?.t, "pit");
 
@@ -67,17 +69,21 @@ test("shatter under the boss also drops them in the pit", () => {
   let state = createMatch();
   state = addActor(state, actor("a", BOSS_SPAWN_X, BOSS_SPAWN_Z - 1, FACE_Z, "shatter"));
   state = step(state, [{ id: "a", moveX: 0, moveZ: 0, cast: true }]);
+  state = windup(state);
   assert.equal(state.boss.hp, 0);
   assert.equal(state.boss.alive, false);
   assert.ok(SHATTER_DAMAGE + BOSS_PIT_DAMAGE >= BOSS_HP);
 });
 
-test("a second shatter on the next tick does not add pits", () => {
+test("a second shatter during the cooldown does not add pits", () => {
   let state = createMatch();
   state = addActor(state, actor("a", 0.5, 0.5, FACE_X, "shatter"));
   state = step(state, [{ id: "a", moveX: 0, moveZ: 0, cast: true }]);
+  state = windup(state);
   const pits = countPits(state);
+  assert.equal(pits, 2);
   state = step(state, [{ id: "a", moveX: 0, moveZ: 1, cast: true }]);
+  state = windup(state);
   assert.equal(countPits(state), pits);
   assert.equal(state.cells[indexAt(0.5, 1.5)]?.t, "ground");
   assert.equal(state.cells[indexAt(0.5, 2.5)]?.t, "ground");
@@ -87,10 +93,12 @@ test("ember fire reaches a neighbor, skips pits, and stays within manhattan 3", 
   let state = createMatch();
   state = addActor(state, actor("s", 0.5, 0.5, FACE_X, "shatter"));
   state = step(state, [{ id: "s", moveX: 0, moveZ: 0, cast: true }]);
+  state = windup(state);
   state = addActor(state, actor("e", 0.5, 1.5, FACE_X, "ember"));
   const source = indexAt(1.5, 1.5);
   const pit = indexAt(1.5, 0.5);
   state = step(state, [{ id: "e", moveX: 0, moveZ: 0, cast: true }]);
+  state = windup(state);
   const ignitedAt = state.tick;
   assert.equal(fireAt(state, source)?.source, source);
   const neighbor = indexAt(2.5, 1.5);
@@ -123,11 +131,13 @@ test("a builder bridge lets the stopped move cross, and ember fire spreads acros
   state = addActor(state, actor("b", 0.5, 0.5, FACE_X, "builder"));
   state = addActor(state, actor("e", 0.5, 0.5, FACE_X, "ember"));
   state = step(state, [cmd("s", 0, 0, true)]);
+  state = windup(state);
   for (let i = 0; i < 15; i += 1) state = step(state, [cmd("s", 1, 0, false)]);
   const stopped = actorById(state, "s").x;
   assert.ok(stopped < 1, `moved into the pit (${stopped})`);
 
   state = step(state, [cmd("b", 0, 0, true)]);
+  state = windup(state);
   assert.equal(state.cells[indexAt(1.5, 0.5)]?.t, "bridge");
   assert.equal(state.cells[indexAt(2.5, 0.5)]?.t, "bridge");
 
@@ -137,6 +147,7 @@ test("a builder bridge lets the stopped move cross, and ember fire spreads acros
   assert.notEqual(state.cells[indexAt(actorById(state, "s").x, actorById(state, "s").z)]?.t, "pit");
 
   state = step(state, [cmd("e", 0, 0, true)]);
+  state = windup(state);
   assert.equal(state.cells[indexAt(1.5, 0.5)]?.t, "bridge");
   assert.ok(hasFire(state.cells[indexAt(1.5, 0.5)] ?? { t: "pit" }));
   for (let i = 0; i < 12; i += 1) state = step(state, []);
@@ -151,6 +162,7 @@ test("the first builder wall does not cover a player or trap the caster", () => 
   state = addActor(state, actor("b", spawn.x, spawn.z, yaw, "builder"));
   state = addActor(state, actor("o", -0.5, 1.5, yaw, "shatter"));
   state = step(state, [cmd("b", 0, 0, true)]);
+  state = windup(state);
   assert.notEqual(state.cells[indexAt(-0.5, 1.5)]?.t, "wall");
 
   const start = actorById(state, "b");
@@ -174,6 +186,7 @@ test("a builder wall stops a move across that ground", () => {
   let state = createMatch();
   state = addActor(state, actor("b", 0.5, 0.05, FACE_Z, "builder"));
   state = step(state, [cmd("b", 0, 0, true)]);
+  state = windup(state);
   assert.equal(state.cells[indexAt(0.5, 1.5)]?.t, "wall");
   const startZ = actorById(state, "b").z;
   for (let i = 0; i < 20; i += 1) state = step(state, [cmd("b", 0, 1, false)]);
@@ -286,9 +299,15 @@ test("shatter knockback slides a minion into the new pit", () => {
   state = addActor(state, actor("a", 0.5, 0.5, FACE_X, "shatter"));
   placeMinion(state, 1, 0.55, 0.5);
   state = step(state, [cmd("a", 0, 0, true)]);
+  const scheduled = minionById(state, 1);
+  assert.equal(scheduled.x, 0.55, "minion was knocked before the windup ended");
+  assert.equal(scheduled.z, 0.5);
+  for (let i = 0; i < CAST_WINDUP_TICKS - 1; i += 1) state = step(state, []);
+  const before = minionById(state, 1).x;
+  state = step(state, []);
   const cast = minionById(state, 1);
   assert.equal(cast.alive, true);
-  assert.ok(cast.x > 0.55, `minion did not move on the cast tick (${cast.x})`);
+  assert.ok(cast.x > before, `minion did not move on the resolve tick (${cast.x} vs ${before})`);
   assert.equal(state.cells[indexAt(cast.x, cast.z)]?.t === "pit", false);
   const player = actorById(state, "a");
   let steps = 0;
@@ -306,11 +325,13 @@ test("a builder wall pushes a minion forward into a pit", () => {
   let state = createMatch();
   state = addActor(state, actor("s", 0.5, 1.5, FACE_Z, "shatter"));
   state = step(state, [cmd("s", 0, 0, true)]);
+  state = windup(state);
   assert.equal(state.cells[indexAt(0.5, 2.5)]?.t, "pit");
   state = removeActor(state, "s");
   state = addActor(state, actor("b", 0.5, 0.05, FACE_Z, "builder"));
   placeMinion(state, 1, 0.5, 1.5);
   state = step(state, [cmd("b", 0, 0, true)]);
+  state = windup(state);
   assert.equal(state.cells[indexAt(0.5, 1.5)]?.t, "wall");
   const pushed = minionById(state, 1);
   assert.equal(pushed.alive, true);
@@ -328,6 +349,7 @@ test("a pit returns to ground after PIT_RECOVER_TICKS and warns first", () => {
   let state = createMatch();
   state = addActor(state, actor("a", 0.5, 0.5, FACE_X, "shatter"));
   state = step(state, [cmd("a", 0, 0, true)]);
+  state = windup(state);
   const pit = indexAt(1.5, 0.5);
   assert.equal(state.cells[pit]?.t, "pit");
   for (let i = 0; i < PIT_RECOVER_TICKS - PIT_WARN_TICKS - 1; i += 1) state = step(state, []);
@@ -344,6 +366,7 @@ test("a player standing on a recovering pit can walk away", () => {
   let state = createMatch();
   state = addActor(state, actor("a", 0.5, 0.5, FACE_X, "shatter"));
   state = step(state, [cmd("a", 0, 0, true)]);
+  state = windup(state);
   const body = actorById(state, "a");
   body.x = 1.5;
   body.z = 0.5;
@@ -360,10 +383,12 @@ test("a bridge keeps the pit timer and becomes ground under whoever is standing 
   state = addActor(state, actor("s", 0.5, 0.5, FACE_X, "shatter"));
   state = addActor(state, actor("b", 0.5, 0.5, FACE_X, "builder"));
   state = step(state, [cmd("s", 0, 0, true)]);
+  state = windup(state);
   const pit = state.cells[indexAt(1.5, 0.5)];
   assert.equal(pit?.t, "pit");
   const until = pit?.t === "pit" ? pit.until : 0;
   state = step(state, [cmd("b", 0, 0, true)]);
+  state = windup(state);
   const bridge = state.cells[indexAt(1.5, 0.5)];
   assert.equal(bridge?.t, "bridge");
   assert.equal(bridge?.t === "bridge" ? bridge.until : 0, until);
@@ -379,6 +404,7 @@ test("falling into a pit kills a minion, and the boss loses 50 then stands on fl
   let state = createMatch();
   state = addActor(state, actor("a", 0.5, 0.5, FACE_X, "shatter"));
   state = step(state, [cmd("a", 0, 0, true)]);
+  state = windup(state);
   placeMinion(state, 1, 1.5, 0.5);
   state = step(state, []);
   assert.equal(minionById(state, 1).alive, false);
@@ -405,15 +431,19 @@ test("switching role spends that role's cooldown and leaves the others", () => {
   state = step(state, [cmd("a", 0, 0, true)]);
   assert.equal(actorById(state, "a").cd.shatter, SKILL_COOLDOWN);
   assert.equal(actorById(state, "a").cd.builder, 0);
+  state = windup(state);
   state = setActorRole(state, "a", "builder");
   actorById(state, "a").yaw = FACE_Z;
   state = step(state, [cmd("a", 0, 0, true)]);
-  assert.equal(state.cells[indexAt(0.5, 1.5)]?.t, "wall");
   assert.equal(actorById(state, "a").cd.builder, SKILL_COOLDOWN);
   assert.ok(actorById(state, "a").cd.shatter > 0);
+  state = windup(state);
+  assert.equal(state.cells[indexAt(0.5, 1.5)]?.t, "wall");
   const pits = countPits(state);
+  assert.equal(pits, 2);
   state = setActorRole(state, "a", "shatter");
   state = step(state, [cmd("a", 0, 0, true)]);
+  state = windup(state);
   assert.equal(countPits(state), pits);
   assert.equal(actorById(state, "a").role, "shatter");
 });
@@ -470,6 +500,7 @@ test("ember fire and a builder wall each reduce boss hp by their constants", () 
   let ember = createMatch();
   ember = addActor(ember, actor("e", BOSS_SPAWN_X, BOSS_SPAWN_Z - 1, FACE_Z, "ember"));
   ember = step(ember, [cmd("e", 0, 0, true)]);
+  ember = windup(ember);
   ember = removeActor(ember, "e");
   while (ember.tick % 15 !== 0) ember = step(ember, []);
   assert.equal(ember.boss.hp, BOSS_HP - FIRE_DAMAGE);
@@ -477,6 +508,7 @@ test("ember fire and a builder wall each reduce boss hp by their constants", () 
   let wall = createMatch();
   wall = addActor(wall, actor("b", BOSS_SPAWN_X, BOSS_SPAWN_Z - 1, FACE_Z, "builder"));
   wall = step(wall, [cmd("b", 0, 0, true)]);
+  wall = windup(wall);
   assert.equal(wall.boss.hp, BOSS_HP - WALL_DAMAGE);
 });
 
@@ -505,6 +537,12 @@ function cmd(id: string, moveX: number, moveZ: number, cast: boolean): TickComma
 
 function step(state: SimState, commands: TickCommand[]): SimState {
   return simulateTick(state, commands).state;
+}
+
+function windup(state: SimState): SimState {
+  let next = state;
+  for (let i = 0; i < CAST_WINDUP_TICKS; i += 1) next = step(next, []);
+  return next;
 }
 
 function indexAt(x: number, z: number): number {
