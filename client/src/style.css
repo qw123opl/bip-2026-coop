@@ -71,6 +71,29 @@ body {
   color: #f4efe6;
 }
 
+#toggles {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.toggle {
+  pointer-events: auto;
+  border: 0;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(42, 36, 28, 0.55);
+  color: #f4efe6;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.toggle[aria-pressed="false"] {
+  color: rgba(244, 239, 230, 0.5);
+  text-decoration: line-through;
+}
+
 #hint {
   position: absolute;
   top: calc(52px + var(--safe-top));

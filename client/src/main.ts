@@ -1,16 +1,32 @@
-import { GRID_SIZE, TICK_RATE, type Role, type TileCode } from "@bip/shared";
-import { createInput } from "./input.ts";
+import {
+  AIM_RANGE,
+  GRID_SIZE,
+  MINION_COUNT,
+  TICK_RATE,
+  isPitTile,
+  planCast,
+  type AimPoint,
+  type Role,
+  type TileCode,
+} from "@bip/shared";
+import { createInput, type Aim } from "./input.ts";
 import { createNet, hasResumeToken, type NetStatus, type RenderFrame } from "./net.ts";
 import { ICONS } from "./icons.ts";
 import { createWorld } from "./render.ts";
+import { createSfx } from "./sfx.ts";
+
+const SHAKE_KEY = "bip-shake";
+const MUTE_KEY = "bip-mute";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view");
 const roomLabel = document.querySelector<HTMLButtonElement>("#room-label");
 const countLabel = document.querySelector<HTMLElement>("#count-label");
 const banner = document.querySelector<HTMLElement>("#banner");
 const hint = document.querySelector<HTMLElement>("#hint");
+const shakeToggle = document.querySelector<HTMLButtonElement>("#shake-toggle");
+const muteToggle = document.querySelector<HTMLButtonElement>("#mute-toggle");
 
-if (!canvas || !roomLabel || !countLabel || !banner || !hint) {
+if (!canvas || !roomLabel || !countLabel || !banner || !hint || !shakeToggle || !muteToggle) {
   throw new Error("missing HUD elements");
 }
 
@@ -19,6 +35,8 @@ const roomButton = roomLabel;
 const countText = countLabel;
 const bannerEl = banner;
 const hintEl = hint;
+const shakeButton = shakeToggle;
+const muteButton = muteToggle;
 
 const rawRoom = new URLSearchParams(location.search).get("room");
 const requestedRoom = rawRoom && rawRoom.trim() ? rawRoom.trim() : undefined;
@@ -31,6 +49,35 @@ let lastStatus: NetStatus = {
 };
 
 const world = createWorld(view);
+const sfx = createSfx();
+const pageAbort = new AbortController();
+let reducedShake = readSetting(SHAKE_KEY) === "0";
+let muted = readSetting(MUTE_KEY) === "1";
+world.setReducedShake(reducedShake);
+sfx.setMuted(muted);
+paintToggles();
+window.addEventListener("pointerdown", sfx.unlock, { capture: true, signal: pageAbort.signal });
+window.addEventListener("keydown", sfx.unlock, { capture: true, signal: pageAbort.signal });
+shakeButton.addEventListener(
+  "click",
+  () => {
+    reducedShake = !reducedShake;
+    writeSetting(SHAKE_KEY, reducedShake ? "0" : "1");
+    world.setReducedShake(reducedShake);
+    paintToggles();
+  },
+  { signal: pageAbort.signal },
+);
+muteButton.addEventListener(
+  "click",
+  () => {
+    muted = !muted;
+    writeSetting(MUTE_KEY, muted ? "1" : "0");
+    sfx.setMuted(muted);
+    paintToggles();
+  },
+  { signal: pageAbort.signal },
+);
 const picker = document.querySelector<HTMLElement>("#role-picker");
 const skillButton = document.querySelector<HTMLButtonElement>('.skill[data-slot="1"]');
 const roleSwitch = document.querySelector<HTMLElement>("#role-switch");
@@ -71,6 +118,11 @@ let hintTimer = 0;
 hintTimer = window.setTimeout(hideHint, 6000);
 let frameId = 0;
 let last = performance.now();
+let latest: RenderFrame | null = null;
+const NO_CELLS: readonly number[] = [];
+const windingFrame = new Uint32Array(MINION_COUNT + 1);
+let cueFrame = 1;
+let bossWinding = false;
 
 function frame(now: number): void {
   const dt = Math.min(0.05, (now - last) / 1000);
@@ -79,8 +131,10 @@ function frame(now: number): void {
   if (move.x !== 0 || move.z !== 0) hideHint();
   net?.tick(dt, move);
   const view = net?.sample(now, dt) ?? blankFrame(queriedRole ?? "shatter");
+  latest = view;
   paintSkill(view);
-  world.frame(dt, view);
+  playCues(view);
+  world.frame(dt, view, previewCells(view));
   frameId = requestAnimationFrame(frame);
 }
 
@@ -89,10 +143,76 @@ frameId = requestAnimationFrame(frame);
 import.meta.hot?.dispose(() => {
   cancelAnimationFrame(frameId);
   window.clearTimeout(hintTimer);
+  pageAbort.abort();
   input?.destroy();
   net?.close();
   world.dispose();
 });
+
+function localPlayer(frameView: RenderFrame): RenderFrame["players"][number] | null {
+  return frameView.players.find((player) => player.local) ?? null;
+}
+
+/** A stick aim reaches AIM_RANGE at full tilt. A screen aim is the ground under that pixel now. */
+function aimPoint(aim: Aim | null): AimPoint | null {
+  if (!aim) return null;
+  if (aim.kind === "screen") return world.groundAt(aim.sx, aim.sy);
+  const me = latest ? localPlayer(latest) : null;
+  return me ? { x: me.x + aim.x * AIM_RANGE, z: me.z + aim.z * AIM_RANGE } : null;
+}
+
+function previewCells(frameView: RenderFrame): readonly number[] {
+  const aim = input?.getAim() ?? null;
+  if (!aim || (aim.kind === "screen" && frameView.self.cd > 0)) return NO_CELLS;
+  const me = localPlayer(frameView);
+  const target = aimPoint(aim);
+  if (!me || !target) return NO_CELLS;
+  return planCast(me.role, me.x, me.z, me.yaw, target, (index) => isPitTile(frameView.tiles[index])).cells;
+}
+
+function playCues(frameView: RenderFrame): void {
+  let hit = 0;
+  for (const event of frameView.fx) {
+    if (event.amount <= 0) continue;
+    hit = Math.max(hit, event.heavy || event.kind === "pit" ? 2 : 1);
+  }
+  if (hit === 2) sfx.heavyHit();
+  else if (hit === 1) sfx.hit();
+
+  let fresh = false;
+  const boss = frameView.boss;
+  const bossNow = !!boss?.alive && boss.windup?.phase === "windup";
+  if (bossNow && !bossWinding) fresh = true;
+  bossWinding = bossNow;
+  for (const minion of frameView.minions) {
+    if (minion.windup?.phase !== "windup" || minion.id < 0 || minion.id > MINION_COUNT) continue;
+    if (windingFrame[minion.id] !== cueFrame - 1) fresh = true;
+    windingFrame[minion.id] = cueFrame;
+  }
+  cueFrame += 1;
+  if (fresh) sfx.telegraph();
+}
+
+function paintToggles(): void {
+  shakeButton.setAttribute("aria-pressed", reducedShake ? "false" : "true");
+  muteButton.setAttribute("aria-pressed", muted ? "false" : "true");
+}
+
+function readSetting(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeSetting(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Storage can be blocked. The toggle still applies for this page.
+  }
+}
 
 function updateHud(status: NetStatus): void {
   lastStatus = status;
@@ -131,10 +251,14 @@ function begin(role: Role): void {
     onStatus: updateHud,
   });
   input = createInput({
+    view,
     canCast: () => (net?.cooldown() ?? 0) <= 0,
-    onSkill: (slot) => {
+    onCast: (aim) => {
       hideHint();
-      net?.skill(slot);
+      sfx.cast();
+      const target = aimPoint(aim);
+      if (target) net?.skill(1, target.x, target.z);
+      else net?.skill(1);
     },
   });
   for (const button of roleSwitch?.querySelectorAll<HTMLButtonElement>("button") ?? []) {
@@ -171,8 +295,9 @@ function blankFrame(role: Role): RenderFrame {
     tiles: openTiles,
     boss: null,
     minions: [],
+    casts: [],
     fx: [],
-    shake: false,
+    impact: 0,
     self: { role, cd: 0 },
   };
 }

@@ -19,9 +19,13 @@
       <canvas id="view"></canvas>
       <div id="topbar">
         <button id="room-label" type="button">連線中…</button>
+        <span id="toggles">
+          <button id="shake-toggle" class="toggle" type="button" aria-pressed="true">震動</button>
+          <button id="mute-toggle" class="toggle" type="button" aria-pressed="true">音效</button>
+        </span>
         <span id="count-label"></span>
       </div>
-      <p id="hint">左下移動 · 右下技能與切換 · 桌機 WASD 與 1</p>
+      <p id="hint">左下移動 · 按住技能鈕拖曳瞄準 · 桌機 WASD、點地或 1</p>
       <p id="banner" hidden></p>
       <div id="stick" aria-label="移動搖桿">
         <div id="stick-knob"></div>

@@ -4,6 +4,11 @@ import { defineConfig } from "vite";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const gamePort = process.env.PORT ?? "8787";
+const configuredHosts = (process.env.BIP_ALLOWED_HOSTS ?? "")
+  .split(",")
+  .map((host) => host.trim())
+  .filter((host) => host.length > 0);
+const allowedHosts = configuredHosts.length > 0 ? configuredHosts : ["localhost", "127.0.0.1"];
 
 const proxy = {
   "/ws": {
@@ -24,6 +29,7 @@ export default defineConfig({
     host: true,
     port: 5173,
     strictPort: true,
+    allowedHosts,
     proxy,
   },
   build: {

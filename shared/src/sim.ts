@@ -277,6 +277,10 @@ function cellWarns(until: number, tick: number): boolean {
   return until - tick <= PIT_WARN_TICKS && until - tick > 0;
 }
 
+export function isPitTile(tile: TileCode | undefined): boolean {
+  return tile === 1 || tile === 6;
+}
+
 export function blockedAt(
   tiles: readonly TileCode[],
   x: number,
@@ -288,10 +292,7 @@ export function blockedAt(
     x,
     z,
     radius,
-    (i, k) => {
-      const tile = tiles[i + k * GRID_SIZE];
-      return tile === 1 || tile === 6;
-    },
+    (i, k) => isPitTile(tiles[i + k * GRID_SIZE]),
     (i, k) => tiles[i + k * GRID_SIZE] === 2,
     boss,
   );

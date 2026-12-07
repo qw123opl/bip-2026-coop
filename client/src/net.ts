@@ -6,7 +6,9 @@ import {
   blockedAt,
   stepMovement,
   type BossView,
+  type CastView,
   type FxEvent,
+  type Impact,
   type MinionView,
   type PlayerState,
   type Role,
@@ -36,8 +38,10 @@ export type RenderFrame = {
   tiles: TileCode[];
   boss: BossView | null;
   minions: MinionView[];
+  casts: CastView[];
   fx: FxEvent[];
-  shake: boolean;
+  /** Strongest impact since the previous frame. */
+  impact: Impact;
   self: { role: Role; cd: number };
 };
 
@@ -72,7 +76,7 @@ export function createNet(options: {
 }): {
   tick: (dt: number, move: Move) => void;
   sample: (now: number, dt: number) => RenderFrame;
-  skill: (slot: SkillSlot) => void;
+  skill: (slot: SkillSlot, x?: number, z?: number) => void;
   switchRole: (role: Role) => void;
   cooldown: () => number;
   close: () => void;
@@ -99,8 +103,9 @@ export function createNet(options: {
   const tiles: TileCode[] = Array.from({ length: GRID_SIZE * GRID_SIZE }, () => 0);
   let boss: BossView | null = null;
   let minions: MinionView[] = [];
+  let casts: CastView[] = [];
   const pendingFx: FxEvent[] = [];
-  let pendingShake = false;
+  let pendingImpact: Impact = 0;
   let serverSkill: 0 | 1 | 2 | 3 = 0;
   let flashSlot: 0 | 1 | 2 | 3 = 0;
   let flashUntil = 0;
@@ -192,12 +197,13 @@ export function createNet(options: {
     socket.send(JSON.stringify({ t: "input", seq, x: move.x, z: move.z }));
   }
 
-  function skill(slot: SkillSlot): void {
+  function skill(slot: SkillSlot, x?: number, z?: number): void {
     flashSlot = slot;
     flashUntil = performance.now() + FLASH_MS;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     if (slot === 1 && myCd <= 0) myCd = SKILL_COOLDOWN;
-    socket.send(JSON.stringify({ t: "skill", slot }));
+    const aim = x !== undefined && z !== undefined ? { x, z } : {};
+    socket.send(JSON.stringify({ t: "skill", slot, ...aim }));
   }
 
   function switchRole(role: Role): void {
@@ -242,9 +248,9 @@ export function createNet(options: {
       });
     }
     const fx = pendingFx.splice(0, pendingFx.length);
-    const shake = pendingShake;
-    pendingShake = false;
-    return { players, tiles, boss, minions, fx, shake, self: { role: myRole, cd: myCd } };
+    const impact = pendingImpact;
+    pendingImpact = 0;
+    return { players, tiles, boss, minions, casts, fx, impact, self: { role: myRole, cd: myCd } };
   }
 
   function applyPlayers(players: PlayerState[], ack: number, now: number): void {
@@ -330,8 +336,9 @@ export function createNet(options: {
     }
     boss = message.boss;
     minions = message.minions;
+    casts = message.casts;
     if (message.fx.length > 0) pendingFx.push(...message.fx);
-    if (message.shake) pendingShake = true;
+    if (message.impact > pendingImpact) pendingImpact = message.impact;
   }
 
   function close(): void {
