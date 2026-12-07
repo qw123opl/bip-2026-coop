@@ -7,6 +7,7 @@ export type Sfx = {
   hit: () => void;
   heavyHit: () => void;
   telegraph: () => void;
+  combo: () => void;
 };
 
 export function createSfx(): Sfx {
@@ -44,6 +45,10 @@ export function createSfx(): Sfx {
     },
     telegraph() {
       tone("square", 1350, 1250, 0.035, 0.05);
+    },
+    combo() {
+      tone("triangle", 520, 880, 0.12, 0.2);
+      tone("sine", 880, 1320, 0.18, 0.16);
     },
   };
 

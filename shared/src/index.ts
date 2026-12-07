@@ -59,6 +59,14 @@ export {
   SHATTER_KNOCK_DISTANCE,
   WALL_DAMAGE,
   WALL_PUSH_DISTANCE,
+  LAVA_DAMAGE,
+  LAVA_DAMAGE_PERIOD,
+  LAVA_LIFE,
+  SLAM_DAMAGE,
+  SLAM_STUN_TICKS,
+  FUNNEL_DAMAGE,
+  MINION_HP,
+  COMBO_LABEL,
   addActor,
   blockedAt,
   createMatch,
@@ -71,6 +79,7 @@ export {
   type Actor,
   type Boss,
   type Cell,
+  type ComboKind,
   type Cooldowns,
   type Fire,
   type Minion,
@@ -140,6 +149,7 @@ export type ServerMessage =
       casts: CastView[];
       fx: FxEvent[];
       impact: Impact;
+      combos: number;
       /** Same as impact > 0. Kept for readers that predate impact. */
       shake: boolean;
     }
@@ -154,6 +164,7 @@ export type ServerMessage =
       casts: CastView[];
       fx: FxEvent[];
       impact: Impact;
+      combos: number;
       /** Same as impact > 0. Kept for readers that predate impact. */
       shake: boolean;
     }

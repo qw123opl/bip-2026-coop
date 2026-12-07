@@ -27,6 +27,7 @@ import {
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
+  COMBO_LABEL,
   GRID_ORIGIN,
   GRID_SIZE,
   HITSTOP_MS,
@@ -47,6 +48,9 @@ import { createParticles, type Burst } from "./particles.ts";
 import {
   FIRE,
   FIRE_CORE,
+  LAVA,
+  LAVA_CORE,
+  LAVA_POOL,
   INK,
   IVORY,
   OCHRE,
@@ -71,7 +75,16 @@ const FLOOR_Y = 0.19;
 const MARK_Y = 0.15;
 const SHAKE_MS = 150;
 const SHAKE_AMPLITUDE: Record<Impact, number> = { 0: 0, 1: SHAKE.light, 2: SHAKE.heavy, 3: SHAKE.pit };
-const BURSTS: Record<FxKind, Burst> = { shatter: "debris", ember: "spark", builder: "dust", strike: "flash", pit: "flash" };
+const BURSTS: Record<FxKind, Burst> = {
+  shatter: "debris",
+  ember: "spark",
+  builder: "dust",
+  strike: "flash",
+  pit: "flash",
+  slam: "flash",
+  lava: "spark",
+  funnel: "debris",
+};
 const CAST_TINT: Record<Role, number> = { shatter: OCHRE, ember: FIRE, builder: VEST };
 /** A knocked minion moves several walk steps per tick. Two snapshots in one frame stay under this. */
 const DUST_JUMP = MINION_SPEED * TICK_DT * 3;
@@ -296,7 +309,8 @@ function createTerrain(scene: Scene): {
   const rim = batch(rimGeometry(), basic(0xffffff));
   const fireOuter = batch(new ConeGeometry(0.28, 0.42, 7), basic(0xffffff));
   const fireCore = batch(new ConeGeometry(0.14, 0.5, 6), basic(0xffffff));
-  scene.add(cap, wall, plank, well, pitFloor, rim, fireOuter, fireCore);
+  const lavaPool = batch(new BoxGeometry(0.72, 0.08, 0.72), basic(0xffffff));
+  scene.add(cap, wall, plank, well, pitFloor, rim, fireOuter, fireCore, lavaPool);
   const dummy = new Object3D();
   const tint = new Color();
 
@@ -309,6 +323,7 @@ function createTerrain(scene: Scene): {
       let pitN = 0;
       let rimN = 0;
       let fireN = 0;
+      let lavaN = 0;
       const blink = Math.floor(now / 140) % 2 === 0;
       const count = Math.min(tiles.length, CELL_COUNT);
       for (let n = 0; n < count; n += 1) {
@@ -316,10 +331,11 @@ function createTerrain(scene: Scene): {
         const place = cellCenter(n);
         const lit = (flashes.get(n) ?? 0) > now;
         const pitTile = tile === 1 || tile === 3 || tile === 5 || tile === 6 || tile === 7 || tile === 8;
-        const plankTile = tile === 3 || tile === 5 || tile === 7 || tile === 8;
+        const plankTile = tile === 3 || tile === 5 || tile === 7 || tile === 8 || tile === 10 || tile === 11;
         const fireTile = tile === 4 || tile === 5 || tile === 8;
-        const warn = tile === 6 || tile === 7 || tile === 8;
-        if (tile === 0 || tile === 4) {
+        const lavaTile = tile === 9 || tile === 10 || tile === 11;
+        const warn = tile === 6 || tile === 7 || tile === 8 || tile === 11;
+        if (tile === 0 || tile === 4 || tile === 9) {
           stamp(cap, capN, place.x, 0.08, place.z, lit ? 0xf6f1e8 : 0xe4d5c0, 1, dummy, tint);
           capN += 1;
         }
@@ -341,12 +357,16 @@ function createTerrain(scene: Scene): {
           stamp(rim, rimN, place.x, 0.2, place.z, RIM_FLASH, 1, dummy, tint);
           rimN += 1;
         }
-        if (fireTile) {
+        if (fireTile || lavaTile) {
           const flick = 0.9 + 0.12 * Math.sin(now * 0.01 + n);
-          const y = plankTile ? 0.52 : 0.44;
-          stamp(fireOuter, fireN, place.x, y, place.z, FIRE, flick, dummy, tint);
-          stamp(fireCore, fireN, place.x, y + 0.06, place.z, FIRE_CORE, flick, dummy, tint);
+          const y = lavaTile ? (plankTile ? 0.34 : 0.22) : plankTile ? 0.52 : 0.44;
+          stamp(fireOuter, fireN, place.x, y, place.z, lavaTile ? LAVA : FIRE, lavaTile ? 0.55 : flick, dummy, tint);
+          stamp(fireCore, fireN, place.x, y + 0.04, place.z, lavaTile ? LAVA_CORE : FIRE_CORE, flick, dummy, tint);
           fireN += 1;
+        }
+        if (lavaTile) {
+          stamp(lavaPool, lavaN, place.x, plankTile ? 0.26 : 0.14, place.z, LAVA_POOL, 1, dummy, tint);
+          lavaN += 1;
         }
       }
       commit(cap, capN);
@@ -357,6 +377,7 @@ function createTerrain(scene: Scene): {
       commit(rim, rimN);
       commit(fireOuter, fireN);
       commit(fireCore, fireN);
+      commit(lavaPool, lavaN);
     },
   };
 }
@@ -558,7 +579,7 @@ function createTelegraph(scene: Scene): { sync: (windup: WindupView | null) => v
 }
 
 function createFloaters(): {
-  push: (x: number, z: number, amount: number, heavy: boolean, now: number) => void;
+  push: (x: number, z: number, amount: number, heavy: boolean, now: number, label?: string) => void;
   layout: (camera: PerspectiveCamera, width: number, height: number, now: number) => void;
   clear: () => void;
 } {
@@ -566,12 +587,12 @@ function createFloaters(): {
   const items: Array<{ el: HTMLElement; x: number; z: number; born: number }> = [];
   const point = new Vector3();
   return {
-    push(x, z, amount, heavy, now) {
-      if (!layer || amount <= 0) return;
+    push(x, z, amount, heavy, now, label) {
+      if (!layer || (amount <= 0 && !label)) return;
       while (items.length >= 8) items.shift()?.el.remove();
       const el = document.createElement("div");
-      el.className = heavy ? "floater heavy" : "floater tick";
-      el.textContent = String(amount);
+      el.className = label ? "floater combo" : heavy ? "floater heavy" : "floater tick";
+      el.textContent = label ?? String(amount);
       layer.append(el);
       items.push({ el, x, z, born: now });
     },
@@ -610,7 +631,9 @@ function noteFx(
   let stop = 0;
   for (const event of view.fx) {
     if (event.cell !== null) flashes.set(event.cell, now + 120);
-    floaters.push(event.x, event.z, event.amount, event.heavy, now);
+    const combo = event.kind === "slam" || event.kind === "lava" || event.kind === "funnel" ? COMBO_LABEL[event.kind] : undefined;
+    const label = combo === undefined ? undefined : event.amount > 0 ? `${combo} ${event.amount}` : combo;
+    floaters.push(event.x, event.z, event.amount, event.heavy, now, label);
     if (event.kind) burst(BURSTS[event.kind], event.x, event.amount > 0 ? 1 : 0.3, event.z);
     if (event.amount <= 0) continue;
     stop = Math.max(stop, event.heavy || event.kind === "pit" ? HITSTOP_MS.heavy : HITSTOP_MS.light);

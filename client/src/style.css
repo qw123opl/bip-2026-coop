@@ -64,11 +64,16 @@ body {
   cursor: pointer;
 }
 
-#count-label {
+#count-label,
+#combo-label {
   padding: 6px 10px;
   border-radius: 999px;
   background: rgba(42, 36, 28, 0.55);
   color: #f4efe6;
+}
+
+#combo-label {
+  background: rgba(154, 52, 18, 0.82);
 }
 
 #toggles {
@@ -278,6 +283,11 @@ body {
 
 .floater.heavy {
   font-size: 28px;
+}
+
+.floater.combo {
+  font-size: 22px;
+  color: #ffe08a;
 }
 
 #role-picker {

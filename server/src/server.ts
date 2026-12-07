@@ -357,6 +357,7 @@ function worldFields(room: Room): {
   fx: FxEvent[];
   impact: Impact;
   shake: boolean;
+  combos: number;
 } {
   const boss = room.sim.boss;
   const tick = room.sim.tick;
@@ -392,6 +393,7 @@ function worldFields(room: Room): {
     fx: room.fx,
     impact: room.impact,
     shake: room.impact > 0,
+    combos: room.sim.combos,
   };
 }
 
