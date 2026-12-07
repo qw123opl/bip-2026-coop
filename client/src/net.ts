@@ -26,6 +26,7 @@ export type RenderPlayer = {
   z: number;
   yaw: number;
   color: number;
+  role: Role;
   skill: 0 | 1 | 2 | 3;
   local: boolean;
 };
@@ -55,6 +56,7 @@ type RemoteSample = {
   z: number;
   yaw: number;
   color: number;
+  role: Role;
   skill: 0 | 1 | 2 | 3;
 };
 
@@ -220,6 +222,7 @@ export function createNet(options: {
         z: simZ + errZ,
         yaw: simYaw,
         color: myColor,
+        role: myRole,
         skill: skillNow,
         local: true,
       });
@@ -233,6 +236,7 @@ export function createNet(options: {
         z: pose.z,
         yaw: pose.yaw,
         color: pose.color,
+        role: pose.role,
         skill: pose.skill,
         local: false,
       });
@@ -310,6 +314,7 @@ export function createNet(options: {
       z: player.z,
       yaw: player.yaw,
       color: player.color,
+      role: player.role,
       skill: player.skill,
     });
     if (history.length > 40) history.splice(0, history.length - 40);
@@ -367,6 +372,7 @@ function interpolate(history: RemoteSample[], target: number): RemoteSample | nu
         z: previous.z + (next.z - previous.z) * amount,
         yaw: lerpAngle(previous.yaw, next.yaw, amount),
         color: next.color,
+        role: next.role,
         skill: next.skill,
       };
     }

@@ -1,6 +1,7 @@
 import { GRID_SIZE, TICK_RATE, type Role, type TileCode } from "@bip/shared";
 import { createInput } from "./input.ts";
 import { createNet, hasResumeToken, type NetStatus, type RenderFrame } from "./net.ts";
+import { ICONS } from "./icons.ts";
 import { createWorld } from "./render.ts";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#view");
@@ -33,8 +34,15 @@ const world = createWorld(view);
 const picker = document.querySelector<HTMLElement>("#role-picker");
 const skillButton = document.querySelector<HTMLButtonElement>('.skill[data-slot="1"]');
 const roleSwitch = document.querySelector<HTMLElement>("#role-switch");
-const skillLabel: Record<Role, string> = { shatter: "裂地", ember: "放火", builder: "築地" };
 let net: ReturnType<typeof createNet> | null = null;
+let shownRole: Role | null = null;
+
+for (const role of ["shatter", "ember", "builder"] as const) {
+  const glyph = document.querySelector(`#role-switch button[data-role="${role}"] .glyph`);
+  if (glyph) glyph.innerHTML = ICONS[role];
+  const pick = document.querySelector(`#role-${role} .glyph`);
+  if (pick) pick.innerHTML = ICONS[role];
+}
 let input: ReturnType<typeof createInput> | null = null;
 
 const queriedRole = roleFromQuery();
@@ -116,7 +124,6 @@ function begin(role: Role): void {
   if (net || !picker || !skillButton) return;
   picker.hidden = true;
   if (roleSwitch) roleSwitch.hidden = false;
-  skillButton.textContent = skillLabel[role];
   net = createNet({
     url: websocketUrl(),
     room: requestedRoom,
@@ -142,8 +149,15 @@ function begin(role: Role): void {
 
 function paintSkill(view: RenderFrame): void {
   if (!skillButton) return;
-  skillButton.textContent =
-    view.self.cd > 0 ? (Math.ceil((view.self.cd * 10) / TICK_RATE) / 10).toFixed(1) : skillLabel[view.self.role];
+  const cooling = view.self.cd > 0;
+  skillButton.classList.toggle("cooling", cooling);
+  const cd = skillButton.querySelector(".cd");
+  if (cd) cd.textContent = cooling ? (Math.ceil((view.self.cd * 10) / TICK_RATE) / 10).toFixed(1) : "";
+  if (shownRole !== view.self.role) {
+    shownRole = view.self.role;
+    const glyph = skillButton.querySelector(".glyph");
+    if (glyph) glyph.innerHTML = ICONS[view.self.role];
+  }
   for (const button of roleSwitch?.querySelectorAll<HTMLButtonElement>("button") ?? []) {
     button.setAttribute("aria-pressed", button.dataset.role === view.self.role ? "true" : "false");
   }
