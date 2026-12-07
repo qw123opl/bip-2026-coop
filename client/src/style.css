@@ -1,6 +1,6 @@
 :root {
-  color: #f4f1ea;
-  background: #171b28;
+  color: #2a241c;
+  background: #b7d4f0;
   font-family: system-ui, sans-serif;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
@@ -48,7 +48,7 @@ body {
   align-items: center;
   gap: 12px;
   pointer-events: none;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+  text-shadow: 0 1px 2px rgba(255, 248, 236, 0.35);
   font-size: 14px;
   letter-spacing: 0.02em;
 }
@@ -58,8 +58,8 @@ body {
   border: 0;
   padding: 6px 10px;
   border-radius: 999px;
-  background: rgba(12, 14, 22, 0.55);
-  color: inherit;
+  background: rgba(42, 36, 28, 0.55);
+  color: #f4efe6;
   font: inherit;
   cursor: pointer;
 }
@@ -67,7 +67,8 @@ body {
 #count-label {
   padding: 6px 10px;
   border-radius: 999px;
-  background: rgba(12, 14, 22, 0.55);
+  background: rgba(42, 36, 28, 0.55);
+  color: #f4efe6;
 }
 
 #hint {
@@ -80,8 +81,8 @@ body {
   max-width: calc(100vw - 24px);
   padding: 6px 10px;
   border-radius: 999px;
-  background: rgba(12, 14, 22, 0.45);
-  color: rgba(244, 241, 234, 0.86);
+  background: rgba(42, 36, 28, 0.45);
+  color: rgba(244, 239, 230, 0.92);
   font-size: 12px;
   pointer-events: none;
   text-align: center;
@@ -100,7 +101,8 @@ body {
   max-width: min(80vw, 320px);
   padding: 12px 16px;
   border-radius: 12px;
-  background: rgba(8, 10, 16, 0.82);
+  background: rgba(42, 36, 28, 0.82);
+  color: #f4efe6;
   text-align: center;
   line-height: 1.4;
 }
@@ -112,14 +114,14 @@ body {
   width: clamp(108px, 30vmin, 148px);
   height: clamp(108px, 30vmin, 148px);
   border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.45);
-  background: rgba(255, 255, 255, 0.1);
+  border: 2px solid rgba(244, 239, 230, 0.55);
+  background: rgba(42, 36, 28, 0.28);
   touch-action: none;
 }
 
 #stick.active {
-  background: rgba(255, 255, 255, 0.18);
-  border-color: rgba(255, 255, 255, 0.8);
+  background: rgba(42, 36, 28, 0.4);
+  border-color: rgba(244, 239, 230, 0.9);
 }
 
 #stick-knob {
@@ -131,7 +133,7 @@ body {
   margin-left: -21%;
   margin-top: -21%;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(244, 239, 230, 0.95);
   transform: translate(0px, 0px);
 }
 
@@ -149,20 +151,36 @@ body {
 }
 
 #role-switch button {
-  min-width: 52px;
-  min-height: 36px;
-  border-radius: 10px;
-  border: 2px solid rgba(255, 255, 255, 0.55);
-  background: rgba(12, 14, 22, 0.55);
-  color: white;
-  font: 700 13px/1 system-ui, sans-serif;
-  padding: 0 8px;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  border: 2px solid rgba(244, 239, 230, 0.75);
+  background: rgba(42, 36, 28, 0.55);
+  color: #f4efe6;
+  padding: 0;
+  display: grid;
+  place-items: center;
   touch-action: none;
 }
 
 #role-switch button[aria-pressed="true"] {
-  background: #fff;
-  color: #171b28;
+  background: #f4efe6;
+  color: #2a241c;
+}
+
+#role-switch .glyph,
+.skill .glyph {
+  width: 62%;
+  height: 62%;
+  display: grid;
+}
+
+#role-switch .glyph svg,
+.skill .glyph svg,
+#role-picker .glyph svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 #skills {
@@ -178,34 +196,37 @@ body {
   width: clamp(52px, 15vmin, 72px);
   height: clamp(52px, 15vmin, 72px);
   border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.75);
-  background: rgba(12, 14, 22, 0.55);
-  color: white;
-  font: 700 clamp(16px, 4.5vmin, 22px) / 1 system-ui, sans-serif;
+  border: 2px solid rgba(244, 239, 230, 0.75);
+  background: rgba(42, 36, 28, 0.55);
+  color: #f4efe6;
+  font: 700 clamp(14px, 3.6vmin, 18px) / 1 system-ui, sans-serif;
   touch-action: none;
   padding: 0;
-}
-
-.skill[data-slot="1"] {
-  border-color: #3aa0ff;
-  font-size: clamp(13px, 3.4vmin, 16px);
+  display: grid;
+  place-items: center;
 }
 
 .skill[hidden] {
   display: none;
 }
-.skill[data-slot="2"] {
-  border-color: #ff5a7a;
+
+.skill .cd {
+  display: none;
 }
-.skill[data-slot="3"] {
-  border-color: #ffc14a;
+
+.skill.cooling .glyph {
+  display: none;
+}
+
+.skill.cooling .cd {
+  display: block;
 }
 
 .skill:active,
 .skill.on {
   transform: scale(0.9);
-  background: #fff;
-  color: #171b28;
+  background: #f4efe6;
+  color: #2a241c;
 }
 
 #floaters {
@@ -246,7 +267,21 @@ body {
   gap: 12px;
   padding: calc(24px + var(--safe-top)) calc(20px + var(--safe-right)) calc(24px + var(--safe-bottom))
     calc(20px + var(--safe-left));
-  background: #171b28;
+  background: rgba(183, 212, 240, 0.94);
+}
+
+#role-picker button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+
+#role-picker .glyph {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  color: #2a241c;
 }
 
 #role-picker[hidden] {
@@ -256,9 +291,9 @@ body {
 #role-picker button {
   min-height: 64px;
   border-radius: 14px;
-  border: 2px solid rgba(255, 255, 255, 0.4);
-  background: rgba(255, 255, 255, 0.06);
-  color: inherit;
+  border: 2px solid rgba(42, 36, 28, 0.28);
+  background: rgba(255, 248, 236, 0.72);
+  color: #2a241c;
   font: 600 18px/1.35 system-ui, sans-serif;
   padding: 12px 16px;
 }

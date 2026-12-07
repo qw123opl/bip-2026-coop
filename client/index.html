@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#171b28" />
+    <meta name="theme-color" content="#b7d4f0" />
     <title>懸空平台</title>
     <link
       rel="icon"
@@ -27,20 +27,20 @@
         <div id="stick-knob"></div>
       </div>
       <div id="role-switch" hidden>
-        <button type="button" data-role="shatter" aria-label="切換裂地者">裂地</button>
-        <button type="button" data-role="ember" aria-label="切換元素師">放火</button>
-        <button type="button" data-role="builder" aria-label="切換築地者">築地</button>
+        <button type="button" data-role="shatter" aria-label="切換裂地者"><span class="glyph"></span></button>
+        <button type="button" data-role="ember" aria-label="切換元素師"><span class="glyph"></span></button>
+        <button type="button" data-role="builder" aria-label="切換築地者"><span class="glyph"></span></button>
       </div>
       <div id="skills">
-        <button class="skill" type="button" data-slot="1" aria-label="技能 1">裂地</button>
+        <button class="skill" type="button" data-slot="1" aria-label="技能 1"><span class="glyph"></span><span class="cd"></span></button>
         <button class="skill" type="button" data-slot="2" aria-label="技能 2" hidden>2</button>
         <button class="skill" type="button" data-slot="3" aria-label="技能 3" hidden>3</button>
       </div>
       <div id="floaters"></div>
       <div id="role-picker">
-        <button id="role-shatter" type="button">裂地者，坑不能走</button>
-        <button id="role-ember" type="button">元素師，火會延燒再熄滅</button>
-        <button id="role-builder" type="button">築地者，平地起牆，坑上搭橋</button>
+        <button id="role-shatter" type="button"><span class="glyph"></span><span>裂地者，坑不能走</span></button>
+        <button id="role-ember" type="button"><span class="glyph"></span><span>元素師，火會延燒再熄滅</span></button>
+        <button id="role-builder" type="button"><span class="glyph"></span><span>築地者，平地起牆，坑上搭橋</span></button>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

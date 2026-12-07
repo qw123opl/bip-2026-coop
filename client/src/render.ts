@@ -1,21 +1,18 @@
 import {
   BoxGeometry,
-  CapsuleGeometry,
+  BufferGeometry,
   CircleGeometry,
   Color,
+  ConeGeometry,
   DirectionalLight,
-  Fog,
   Group,
   HemisphereLight,
   InstancedMesh,
   Mesh,
   MeshBasicMaterial,
-  DoubleSide,
-  MeshLambertMaterial,
   NoToneMapping,
   Object3D,
   PerspectiveCamera,
-  PlaneGeometry,
   RingGeometry,
   Scene,
   SRGBColorSpace,
@@ -23,34 +20,42 @@ import {
   Vector3,
   WebGLRenderer,
 } from "three";
-import { GRID_ORIGIN, GRID_SIZE, MAX_PLAYERS, PLAYER_COLORS } from "@bip/shared";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { GRID_ORIGIN, GRID_SIZE, MAX_PLAYERS } from "@bip/shared";
 import type { RenderFrame } from "./net.ts";
+import {
+  FIRE,
+  FIRE_CORE,
+  INK,
+  RIM_FLASH,
+  SKY,
+  VOID,
+  WALL,
+  WALL_LIT,
+  WOOD,
+  YELLOW,
+  YELLOW_HOT,
+  basic,
+  lambert,
+} from "./palette.ts";
+import { createBoss, createHero, createMinion, type Hero } from "./figures.ts";
+import { buildScenery } from "./scenery.ts";
 
 const PITCH = (50 * Math.PI) / 180;
-const BACKGROUND = 0x171b28;
+const CELL_COUNT = GRID_SIZE * GRID_SIZE;
+const FLOOR_Y = 0.19;
 
 type Avatar = {
-  group: Group;
-  body: MeshLambertMaterial;
-  ring: Mesh;
+  hero: Hero;
   used: boolean;
 };
-
-const CELL_COUNT = GRID_SIZE * GRID_SIZE;
-const GROUND = 0x8d877b;
-const PIT = 0x12141c;
-const WALL = 0xe7e1d6;
-const PLANK = 0xc4a15a;
-const FIRE = 0xff4d00;
-const WHITE = 0xffffff;
 
 export function createWorld(canvas: HTMLCanvasElement): {
   frame: (dt: number, view: RenderFrame) => void;
   dispose: () => void;
 } {
   const scene = new Scene();
-  scene.background = new Color(BACKGROUND);
-  scene.fog = new Fog(BACKGROUND, 24, 62);
+  scene.background = new Color(SKY);
 
   const camera = new PerspectiveCamera(38, 1, 0.1, 200);
   const renderer = new WebGLRenderer({
@@ -62,16 +67,19 @@ export function createWorld(canvas: HTMLCanvasElement): {
   });
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.toneMapping = NoToneMapping;
-  renderer.setClearColor(BACKGROUND, 1);
+  renderer.setClearColor(SKY, 1);
+  renderer.shadowMap.enabled = false;
 
-  const hemi = new HemisphereLight(0xd7e4ff, 0x6d5e4e, 0.9);
-  const sun = new DirectionalLight(0xfff1d6, 1.3);
-  sun.position.set(6, 16, 12);
+  const hemi = new HemisphereLight(0xd7e8ff, 0xc4b49a, 0.72);
+  const sun = new DirectionalLight(0xfff4e0, 1.2);
+  sun.position.set(8, 18, 10);
   scene.add(hemi, sun);
 
-  buildArena(scene);
+  buildScenery(scene);
   const terrain = createTerrain(scene);
-  const boss = createBoss(scene);
+  const boss = createBoss();
+  boss.group.visible = false;
+  scene.add(boss.group);
   const minions = createMinions(scene);
   const telegraph = createTelegraph(scene);
   const avatars = createAvatars(scene);
@@ -105,7 +113,7 @@ export function createWorld(canvas: HTMLCanvasElement): {
       noteFx(view, flashes, floaters, now);
       if (view.shake) shakeUntil = now + 150;
       terrain.sync(view.tiles, flashes, now);
-      boss.sync(view.boss, camera);
+      syncBoss(boss, view.boss, camera);
       minions.sync(view.minions);
       telegraph.sync(view.boss);
       syncAvatars(avatars, view.players);
@@ -157,77 +165,13 @@ export function createWorld(canvas: HTMLCanvasElement): {
   }
 }
 
-function buildArena(scene: Scene): void {
-  const floor = new Mesh(new BoxGeometry(16, 0.16, 16), new MeshLambertMaterial({ color: PIT }));
-  floor.position.y = -0.78;
-
-  const rimMat = new MeshLambertMaterial({ color: 0x5e584f });
-  const outer = 16.7;
-  const thick = 0.45;
-  const edgeY = -0.55;
-  for (const z of [-(outer / 2) + thick / 2, outer / 2 - thick / 2]) {
-    const edge = new Mesh(new BoxGeometry(outer, 0.85, thick), rimMat);
-    edge.position.set(0, edgeY, z);
-    scene.add(edge);
-  }
-  for (const x of [-(outer / 2) + thick / 2, outer / 2 - thick / 2]) {
-    const edge = new Mesh(new BoxGeometry(thick, 0.85, outer - thick * 2), rimMat);
-    edge.position.set(x, edgeY, 0);
-    scene.add(edge);
-  }
-  scene.add(floor);
-
-  const postGeo = new BoxGeometry(0.55, 1.45, 0.55);
-  const postMat = new MeshLambertMaterial({ color: 0x3f3b36 });
-  for (const [x, z] of [
-    [-7.55, -7.55],
-    [7.55, -7.55],
-    [-7.55, 7.55],
-    [7.55, 7.55],
-  ] as const) {
-    const post = new Mesh(postGeo, postMat);
-    post.position.set(x, 0.72, z);
-    scene.add(post);
-  }
-
-  const rockMat = new MeshLambertMaterial({ color: 0x7a7368 });
-  const rocks: Array<[number, number, number, number, number, number]> = [
-    [11.5, 1.1, 4.5, 2.2, 1.1, 1.8],
-    [-12, 2.2, -3, 1.6, 1.3, 1.6],
-    [3.5, 2.8, -12.5, 2.4, 0.8, 1.5],
-  ];
-  for (const [x, y, z, w, h, d] of rocks) {
-    const rock = new Mesh(new BoxGeometry(w, h, d), rockMat);
-    rock.position.set(x, y, z);
-    scene.add(rock);
-  }
-}
-
 function createAvatars(scene: Scene): Avatar[] {
-  const bodyGeo = new CapsuleGeometry(0.34, 0.7, 4, 8);
-  const visorGeo = new BoxGeometry(0.28, 0.14, 0.12);
-  const ringGeo = new TorusGeometry(0.55, 0.04, 6, 18);
   const avatars: Avatar[] = [];
-
   for (let i = 0; i < MAX_PLAYERS; i += 1) {
-    const bodyMat = new MeshLambertMaterial({ color: PLAYER_COLORS[0] });
-    const visorMat = new MeshLambertMaterial({ color: 0x1b1e28 });
-    const body = new Mesh(bodyGeo, bodyMat);
-    body.position.y = 0.69;
-    const visor = new Mesh(visorGeo, visorMat);
-    visor.position.set(0, 0.98, 0.32);
-    const ring = new Mesh(
-      ringGeo,
-      new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92 }),
-    );
-    ring.rotation.x = Math.PI / 2;
-    ring.position.y = 0.045;
-    ring.visible = false;
-    const group = new Group();
-    group.add(ring, body, visor);
-    group.visible = false;
-    scene.add(group);
-    avatars.push({ group, body: bodyMat, ring, used: false });
+    const hero = createHero();
+    hero.group.visible = false;
+    scene.add(hero.group);
+    avatars.push({ hero, used: false });
   }
   return avatars;
 }
@@ -235,7 +179,7 @@ function createAvatars(scene: Scene): Avatar[] {
 function syncAvatars(avatars: Avatar[], players: RenderFrame["players"]): void {
   const byId = new Map<string, Avatar>();
   for (const avatar of avatars) {
-    const id = avatar.group.userData.id as string | undefined;
+    const id = avatar.hero.group.userData.id as string | undefined;
     if (avatar.used && id) byId.set(id, avatar);
   }
 
@@ -247,48 +191,52 @@ function syncAvatars(avatars: Avatar[], players: RenderFrame["players"]): void {
       avatar = avatars.find((candidate) => !candidate.used);
       if (!avatar) continue;
       avatar.used = true;
-      avatar.group.userData.id = player.id;
-      avatar.group.visible = true;
+      avatar.hero.group.userData.id = player.id;
+      avatar.hero.group.visible = true;
     }
-    const color = PLAYER_COLORS[player.color] ?? PLAYER_COLORS[0];
-    avatar.body.color.setHex(color);
-    const flashing = player.skill !== 0;
-    avatar.body.emissive.setHex(flashing ? 0xfff6df : 0x000000);
-    avatar.body.emissiveIntensity = flashing ? 0.55 : 0;
-    const scale = flashing ? 1.12 : 1;
-    avatar.group.scale.setScalar(scale);
-    avatar.ring.visible = player.local;
-    avatar.group.position.set(player.x, 0, player.z);
-    avatar.group.rotation.y = player.yaw;
+    avatar.hero.setRole(player.role);
+    avatar.hero.setCasting(player.skill !== 0);
+    avatar.hero.ring.visible = player.local;
+    avatar.hero.group.position.set(player.x, FLOOR_Y, player.z);
+    avatar.hero.group.rotation.y = player.yaw;
   }
 
   for (const avatar of avatars) {
-    const id = avatar.group.userData.id as string | undefined;
+    const id = avatar.hero.group.userData.id as string | undefined;
     if (!avatar.used || !id || seen.has(id)) continue;
     avatar.used = false;
-    avatar.group.visible = false;
-    avatar.ring.visible = false;
-    delete avatar.group.userData.id;
+    avatar.hero.group.visible = false;
+    avatar.hero.ring.visible = false;
+    delete avatar.hero.group.userData.id;
   }
 }
 
-function createTerrain(scene: Scene): { sync: (tiles: RenderFrame["tiles"], flashes: Map<number, number>, now: number) => void } {
-  const ground = batch(new BoxGeometry(0.96, 0.16, 0.96), new MeshLambertMaterial({ color: WHITE }));
-  const pit = batch(new BoxGeometry(0.98, 0.7, 0.98), new MeshLambertMaterial({ color: WHITE }));
-  const wall = batch(new BoxGeometry(0.92, 1.15, 0.92), new MeshLambertMaterial({ color: WHITE }));
-  const plank = batch(new BoxGeometry(0.68, 0.14, 0.68), new MeshLambertMaterial({ color: WHITE }));
-  const fire = batch(new BoxGeometry(0.55, 0.7, 0.55), new MeshBasicMaterial({ color: WHITE }));
-  scene.add(ground, pit, wall, plank, fire);
+function createTerrain(scene: Scene): {
+  sync: (tiles: RenderFrame["tiles"], flashes: Map<number, number>, now: number) => void;
+} {
+  const flat = lambert(0xffffff);
+  const cap = batch(new BoxGeometry(0.94, 0.1, 0.94), flat);
+  const wall = batch(new BoxGeometry(0.76, 1.02, 0.76), flat);
+  const plank = batch(plankGeometry(), flat);
+  const well = batch(wellWalls(), flat);
+  const pitFloor = batch(new BoxGeometry(0.72, 0.06, 0.72), basic(VOID));
+  const rim = batch(rimGeometry(), basic(0xffffff));
+  const fireOuter = batch(new ConeGeometry(0.28, 0.42, 7), basic(0xffffff));
+  const fireCore = batch(new ConeGeometry(0.14, 0.5, 6), basic(0xffffff));
+  scene.add(cap, wall, plank, well, pitFloor, rim, fireOuter, fireCore);
   const dummy = new Object3D();
   const tint = new Color();
 
   return {
     sync(tiles, flashes, now) {
-      let groundN = 0;
-      let pitN = 0;
+      let capN = 0;
       let wallN = 0;
       let plankN = 0;
+      let wellN = 0;
+      let pitN = 0;
+      let rimN = 0;
       let fireN = 0;
+      const blink = Math.floor(now / 140) % 2 === 0;
       const count = Math.min(tiles.length, CELL_COUNT);
       for (let n = 0; n < count; n += 1) {
         const tile = tiles[n];
@@ -297,126 +245,149 @@ function createTerrain(scene: Scene): { sync: (tiles: RenderFrame["tiles"], flas
         const pitTile = tile === 1 || tile === 3 || tile === 5 || tile === 6 || tile === 7 || tile === 8;
         const plankTile = tile === 3 || tile === 5 || tile === 7 || tile === 8;
         const fireTile = tile === 4 || tile === 5 || tile === 8;
-        const blink = (tile === 6 || tile === 7 || tile === 8) && Math.floor(now / 140) % 2 === 0;
+        const warn = tile === 6 || tile === 7 || tile === 8;
         if (tile === 0 || tile === 4) {
-          stamp(ground, groundN, place.x, 0.08, place.z, lit ? WHITE : GROUND, dummy, tint);
-          groundN += 1;
-        }
-        if (pitTile) {
-          stamp(pit, pitN, place.x, -0.9, place.z, lit || blink ? WHITE : PIT, dummy, tint);
-          pitN += 1;
+          stamp(cap, capN, place.x, 0.08, place.z, lit ? 0xf6f1e8 : 0xe4d5c0, 1, dummy, tint);
+          capN += 1;
         }
         if (tile === 2) {
-          stamp(wall, wallN, place.x, 0.735, place.z, lit ? WHITE : WALL, dummy, tint);
+          stamp(wall, wallN, place.x, 0.58, place.z, lit ? WALL_LIT : WALL, 1, dummy, tint);
           wallN += 1;
         }
         if (plankTile) {
-          stamp(plank, plankN, place.x, 0.13, place.z, lit || blink ? WHITE : PLANK, dummy, tint);
+          stamp(plank, plankN, place.x, 0.2, place.z, WOOD, 1, dummy, tint);
           plankN += 1;
         }
+        if (pitTile) {
+          stamp(well, wellN, place.x, 0.16, place.z, 0x4a433c, 1, dummy, tint);
+          wellN += 1;
+          stamp(pitFloor, pitN, place.x, -0.5, place.z, 0xffffff, 1, dummy, tint);
+          pitN += 1;
+        }
+        if (warn && blink) {
+          stamp(rim, rimN, place.x, 0.2, place.z, RIM_FLASH, 1, dummy, tint);
+          rimN += 1;
+        }
         if (fireTile) {
-          stamp(fire, fireN, place.x, tile === 5 || tile === 8 ? 0.55 : 0.51, place.z, lit ? WHITE : FIRE, dummy, tint);
+          const flick = 0.9 + 0.12 * Math.sin(now * 0.01 + n);
+          const y = plankTile ? 0.52 : 0.44;
+          stamp(fireOuter, fireN, place.x, y, place.z, FIRE, flick, dummy, tint);
+          stamp(fireCore, fireN, place.x, y + 0.06, place.z, FIRE_CORE, flick, dummy, tint);
           fireN += 1;
         }
       }
-      commit(ground, groundN);
-      commit(pit, pitN);
+      commit(cap, capN);
       commit(wall, wallN);
       commit(plank, plankN);
-      commit(fire, fireN);
+      commit(well, wellN);
+      commit(pitFloor, pitN);
+      commit(rim, rimN);
+      commit(fireOuter, fireN);
+      commit(fireCore, fireN);
     },
   };
+}
+
+function plankGeometry(): BufferGeometry {
+  const boards = [-0.18, 0, 0.18].map((x) => {
+    const board = new BoxGeometry(0.14, 0.08, 0.9);
+    board.translate(x, 0, 0);
+    return board;
+  });
+  const merged = mergeGeometries(boards);
+  return merged ?? boards[0]!;
+}
+
+function wellWalls(): BufferGeometry {
+  const height = 0.7;
+  const thick = 0.1;
+  const parts = [
+    [0, -0.4, 0.9, thick],
+    [0, 0.4, 0.9, thick],
+    [-0.4, 0, thick, 0.7],
+    [0.4, 0, thick, 0.7],
+  ].map(([x, z, w, d]) => {
+    const side = new BoxGeometry(w, height, d);
+    side.translate(x, -height / 2, z);
+    return side;
+  });
+  return mergeGeometries(parts) ?? parts[0]!;
+}
+
+function rimGeometry(): TorusGeometry {
+  const rim = new TorusGeometry(0.36, 0.055, 6, 18);
+  rim.rotateX(Math.PI / 2);
+  return rim;
 }
 
 function createMinions(scene: Scene): { sync: (minions: RenderFrame["minions"]) => void } {
-  const mesh = new InstancedMesh(
-    new BoxGeometry(0.34, 0.86, 0.34),
-    new MeshLambertMaterial({ color: 0xffffff }),
-    4,
-  );
-  mesh.frustumCulled = false;
-  scene.add(mesh);
+  const proto = createMinion();
+  const batches = proto.children.flatMap((child) => {
+    if (!(child instanceof Mesh)) return [];
+    const mesh = new InstancedMesh(child.geometry, child.material, 4);
+    mesh.frustumCulled = false;
+    mesh.count = 0;
+    scene.add(mesh);
+    return [mesh];
+  });
   const dummy = new Object3D();
-  const tint = new Color();
   return {
     sync(minions) {
       const count = Math.min(minions.length, 4);
-      for (let index = 0; index < count; index += 1) {
-        const minion = minions[index];
-        if (!minion) continue;
-        dummy.position.set(minion.x, 0.5, minion.z);
-        dummy.rotation.set(0, minion.yaw, 0);
-        dummy.scale.set(1, 1, 1);
-        dummy.updateMatrix();
-        mesh.setMatrixAt(index, dummy.matrix);
-        tint.setHex(0x8b5a2b);
-        mesh.setColorAt(index, tint);
+      for (const mesh of batches) {
+        for (let index = 0; index < count; index += 1) {
+          const minion = minions[index];
+          if (!minion) continue;
+          dummy.position.set(minion.x, FLOOR_Y, minion.z);
+          dummy.rotation.set(0, minion.yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          mesh.setMatrixAt(index, dummy.matrix);
+        }
+        mesh.count = count;
+        mesh.visible = count > 0;
+        mesh.instanceMatrix.needsUpdate = true;
       }
-      mesh.count = count;
-      mesh.visible = count > 0;
-      mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     },
   };
 }
 
-function createBoss(scene: Scene): { sync: (boss: RenderFrame["boss"], camera: PerspectiveCamera) => void } {
-  const bodyMat = new MeshLambertMaterial({ color: 0xb42323 });
-  const body = new Mesh(new BoxGeometry(1.6, 1.6, 1.6), bodyMat);
-  body.position.y = 0.96;
-  const bar = new Group();
-  const back = new Mesh(
-    new PlaneGeometry(1.8, 0.22),
-    new MeshBasicMaterial({ color: 0xb42323, depthTest: false, depthWrite: false, side: DoubleSide }),
-  );
-  const front = new Mesh(
-    new PlaneGeometry(1.8, 0.22),
-    new MeshBasicMaterial({ color: 0x3ddc5c, depthTest: false, depthWrite: false, side: DoubleSide }),
-  );
-  back.renderOrder = 8;
-  front.renderOrder = 9;
-  bar.add(back, front);
-  bar.position.y = 2.04;
-  const group = new Group();
-  group.add(body, bar);
-  group.visible = false;
-  scene.add(group);
-  return {
-    sync(boss, camera) {
-      if (!boss?.alive) {
-        group.visible = false;
-        return;
-      }
-      group.visible = true;
-      group.position.set(boss.x, 0, boss.z);
-      body.rotation.y = boss.yaw;
-      bodyMat.emissive.setHex(boss.flash ? 0xfff1c7 : 0x000000);
-      bodyMat.emissiveIntensity = boss.flash ? 0.55 : 0;
-      const ratio = boss.maxHp > 0 ? Math.max(0, Math.min(1, boss.hp / boss.maxHp)) : 0;
-      front.scale.x = Math.max(ratio, 0.001);
-      front.position.x = -0.9 * (1 - ratio);
-      bar.quaternion.copy(camera.quaternion);
-    },
-  };
+function syncBoss(
+  boss: ReturnType<typeof createBoss>,
+  view: RenderFrame["boss"],
+  camera: PerspectiveCamera,
+): void {
+  if (!view?.alive) {
+    boss.group.visible = false;
+    return;
+  }
+  boss.group.visible = true;
+  boss.group.position.set(view.x, FLOOR_Y, view.z);
+  boss.body.rotation.y = view.yaw;
+  boss.setFlash(view.flash);
+  const ratio = view.maxHp > 0 ? Math.max(0, Math.min(1, view.hp / view.maxHp)) : 0;
+  boss.front.scale.x = Math.max(ratio, 0.001);
+  boss.front.position.x = -0.85 * (1 - ratio);
+  boss.bar.quaternion.copy(camera.quaternion);
 }
 
 function createTelegraph(scene: Scene): { sync: (boss: RenderFrame["boss"]) => void } {
-  const material = new MeshBasicMaterial({
-    color: 0xffd23a,
+  const fillMat = new MeshBasicMaterial({
+    color: YELLOW,
     transparent: true,
-    opacity: 0.55,
-    depthTest: false,
+    opacity: 0.72,
     depthWrite: false,
   });
-  const disc = new Mesh(new CircleGeometry(1, 40), material);
-  const ring = new Mesh(new RingGeometry(0.86, 1, 40), material);
+  const edgeMat = new MeshBasicMaterial({ color: INK, depthWrite: false });
+  const disc = new Mesh(new CircleGeometry(0.84, 40), fillMat);
+  const edge = new Mesh(new RingGeometry(0.84, 1.08, 40), edgeMat);
   disc.rotation.x = -Math.PI / 2;
-  ring.rotation.x = -Math.PI / 2;
-  disc.renderOrder = 6;
-  ring.renderOrder = 7;
+  edge.rotation.x = -Math.PI / 2;
+  disc.position.y = 0.02;
+  edge.position.y = 0.015;
   const group = new Group();
-  group.add(disc, ring);
-  group.position.y = 0.25;
+  group.add(edge, disc);
+  group.position.y = FLOOR_Y + 0.04;
   group.visible = false;
   scene.add(group);
   return {
@@ -431,8 +402,8 @@ function createTelegraph(scene: Scene): { sync: (boss: RenderFrame["boss"]) => v
       group.position.z = windup.z;
       group.scale.setScalar(windup.r);
       const strike = windup.phase === "strike";
-      material.color.setHex(strike ? 0xfff6ea : 0xffd23a);
-      material.opacity = strike ? 0.8 : 0.55;
+      fillMat.color.setHex(strike ? YELLOW_HOT : YELLOW);
+      fillMat.opacity = strike ? 0.88 : 0.72;
     },
   };
 }
@@ -465,7 +436,7 @@ function createFloaters(): {
           items.splice(i, 1);
           continue;
         }
-        point.set(item.x, 1.2, item.z).project(camera);
+        point.set(item.x, 1.6, item.z).project(camera);
         const sx = (point.x * 0.5 + 0.5) * width;
         const sy = (-point.y * 0.5 + 0.5) * height - age * 0.045;
         item.el.style.transform = `translate(${sx}px, ${sy}px) translate(-50%, -50%)`;
@@ -479,7 +450,12 @@ function createFloaters(): {
   };
 }
 
-function noteFx(view: RenderFrame, flashes: Map<number, number>, floaters: ReturnType<typeof createFloaters>, now: number): void {
+function noteFx(
+  view: RenderFrame,
+  flashes: Map<number, number>,
+  floaters: ReturnType<typeof createFloaters>,
+  now: number,
+): void {
   for (const event of view.fx) {
     if (event.cell !== null) flashes.set(event.cell, now + 120);
     floaters.push(event.x, event.z, event.amount, event.heavy, now);
@@ -489,7 +465,7 @@ function noteFx(view: RenderFrame, flashes: Map<number, number>, floaters: Retur
   }
 }
 
-function batch(geometry: BoxGeometry, material: MeshLambertMaterial | MeshBasicMaterial): InstancedMesh {
+function batch(geometry: InstancedMesh["geometry"], material: InstancedMesh["material"]): InstancedMesh {
   const mesh = new InstancedMesh(geometry, material, CELL_COUNT);
   mesh.count = 0;
   mesh.frustumCulled = false;
@@ -503,12 +479,13 @@ function stamp(
   y: number,
   z: number,
   hex: number,
+  flick: number,
   dummy: Object3D,
   tint: Color,
 ): void {
   dummy.position.set(x, y, z);
   dummy.rotation.set(0, 0, 0);
-  dummy.scale.set(1, 1, 1);
+  dummy.scale.set(1, flick, 1);
   dummy.updateMatrix();
   mesh.setMatrixAt(index, dummy.matrix);
   tint.setHex(hex);
