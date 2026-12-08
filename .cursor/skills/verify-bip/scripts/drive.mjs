@@ -564,6 +564,12 @@ async function moveTo(send, sessionId, x, z) {
   throw new Error(`missed (${x}, ${z}) at ${JSON.stringify(last)}`);
 }
 
+function aheadCell(me) {
+  const i = Math.floor(me.x + 8);
+  const k = Math.floor(me.z + 8);
+  return { x: -8 + i + 2.5, z: -8 + k + 0.5 };
+}
+
 async function castAt(send, sessionId, x, z) {
   await evaluate(send, sessionId, `window.__bipMove(0,0)`);
   await evaluate(send, sessionId, `window.__bipCast(${x}, ${z})`);
@@ -636,15 +642,17 @@ async function combos() {
     await sleep(400);
     await screenshot(send, shatter, path.join(dir, "slam.png"));
 
-    await evaluate(send, builder, `window.__bipRole("ember")`);
     await sleep(1000);
-    const here = (await bip(send, shatter)).players.find((player) => player.local);
-    await castAt(send, shatter, here.x + 1.6, here.z);
+    const stood = await moveTo(send, shatter, -4.2, -4.2);
+    await moveTo(send, builder, -4.2, -3.2);
+    const aim = aheadCell(stood);
+    await castAt(send, builder, aim.x, aim.z);
+    await sleep(400);
+    await castAt(send, shatter, aim.x, aim.z);
+    await sleep(500);
+    await evaluate(send, builder, `window.__bipRole("ember")`);
     await sleep(300);
-    const edge = pitEdge((await bip(send, shatter)).tiles);
-    if (!edge) throw new Error("lava pit did not open");
-    await moveTo(send, builder, edge.x, edge.z - 1.2);
-    await castAt(send, builder, edge.x, edge.z);
+    await castAt(send, builder, aim.x, aim.z);
     await sleep(700);
     if (!(await seen(send, shatter)).includes("lava")) {
       const view = await bip(send, shatter);
@@ -714,11 +722,123 @@ async function combos() {
   });
 }
 
+async function record(send, sessionId, frames) {
+  send.on((message) => {
+    if (message.method !== "Page.screencastFrame") return;
+    if (message.sessionId && message.sessionId !== sessionId) return;
+    frames.push(Buffer.from(message.params.data, "base64"));
+    send("Page.screencastFrameAck", { sessionId: message.params.sessionId }, sessionId).catch(() => {});
+  });
+  await send("Page.startScreencast", { format: "jpeg", quality: 60, everyNthFrame: 2 }, sessionId);
+}
+
+async function finishRecording(send, sessionId, frames, dir, mp4Name) {
+  await send("Page.stopScreencast", {}, sessionId);
+  await sleep(300);
+  const frameDir = path.join(dir, "frames");
+  await mkdir(frameDir, { recursive: true });
+  for (let i = 0; i < frames.length; i += 1) {
+    await writeFile(path.join(frameDir, `frame-${String(i).padStart(4, "0")}.jpg`), frames[i]);
+  }
+  const seconds = Math.max(frames.length / 12, 1);
+  const mp4 = path.join(dir, mp4Name);
+  execFileSync(
+    "ffmpeg",
+    ["-y", "-framerate", String(frames.length / seconds), "-i", path.join(frameDir, "frame-%04d.jpg"), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4],
+    { stdio: "inherit" },
+  );
+  await rm(frameDir, { recursive: true, force: true });
+  return mp4;
+}
+
+async function cycle() {
+  const dir = path.join(EVIDENCE, "cycle");
+  await mkdir(dir, { recursive: true });
+  await mkdir(ARTIFACTS, { recursive: true });
+  const room = "CYCLEB";
+  await withChrome(async (send) => {
+    const page = await openPage(send, `http://127.0.0.1:5173/?room=${room}&drive=1`);
+    await waitFor(async () => {
+      const text = await evaluate(send, page, `document.querySelector("#role-picker")?.innerText ?? ""`);
+      return text.includes("岳坤") && text.includes("裂川") && text.includes("焰璃") ? text : null;
+    });
+    const pickerText = await evaluate(send, page, `document.querySelector("#role-picker")?.innerText ?? ""`);
+    if (/builder|shatter|ember/i.test(pickerText)) throw new Error(`picker shows an old role id: ${pickerText}`);
+    await screenshot(send, page, path.join(dir, "picker.png"));
+    const frames = [];
+    await record(send, page, frames);
+    await evaluate(send, page, `document.querySelector("#role-builder")?.click()`);
+    await waitFor(async () => {
+      const hudState = await hud(send, page);
+      return hudState.room.includes(room) && hudState.count === "1/4" ? hudState : null;
+    });
+    await sleep(600);
+    const names = await evaluate(
+      send,
+      page,
+      `(() => ({
+        hud: document.querySelector("#role-label")?.textContent ?? "",
+        skill: document.querySelector('.skill[data-slot="1"]')?.getAttribute("aria-label") ?? "",
+        tags: [...document.querySelectorAll("#role-switch .name")].map((el) => el.textContent).join(",")
+      }))()`,
+    );
+    if (names.hud !== "岳坤 · 鎮山錘" || names.skill !== "鎮山錘" || names.tags !== "岳坤,裂川,焰璃") {
+      throw new Error(`names ${JSON.stringify(names)}`);
+    }
+    await screenshot(send, page, path.join(dir, "names.png"));
+    const stood = await moveTo(send, page, -4.2, -4.2);
+    const aim = aheadCell(stood);
+    await castAt(send, page, aim.x, aim.z);
+    await sleep(2200);
+    await evaluate(send, page, `window.__bipRole("shatter")`);
+    await sleep(400);
+    await castAt(send, page, aim.x, aim.z);
+    await sleep(700);
+    const broken = await bip(send, page);
+    if (!broken.tiles?.includes(12)) {
+      const me = broken.players?.find((player) => player.local);
+      throw new Error(`rubble missing ${JSON.stringify({ role: me?.role, x: me?.x, z: me?.z, aim, tiles: broken.tiles?.filter((tile) => tile) })}`);
+    }
+    if (broken.seen?.includes("handoff")) throw new Error("the late break still counted as a handoff");
+    await screenshot(send, page, path.join(dir, "rubble.png"));
+    await evaluate(send, page, `window.__bipRole("ember")`);
+    await sleep(300);
+    const hudEmber = await evaluate(send, page, `document.querySelector("#role-label")?.textContent ?? ""`);
+    if (hudEmber !== "焰璃 · 煉石") throw new Error(`ember hud ${hudEmber}`);
+    await castAt(send, page, aim.x, aim.z);
+    await sleep(500);
+    const melted = await bip(send, page);
+    if (!melted.tiles?.includes(14)) throw new Error("magma missing");
+    if (!melted.seen?.includes("lava")) throw new Error(`lava combo missing ${JSON.stringify(melted.seen)}`);
+    await screenshot(send, page, path.join(dir, "magma.png"));
+    await evaluate(send, page, `window.__bipRole("builder")`);
+    await castAt(send, page, aim.x, aim.z);
+    await sleep(800);
+    const pressed = await bip(send, page);
+    if (!pressed.tiles?.includes(17)) throw new Error(`thick obsidian missing ${JSON.stringify(pressed.seen)}`);
+    if (!pressed.seen?.includes("handoff")) throw new Error(`handoff missing ${JSON.stringify(pressed.seen)}`);
+    const hudBuilder = await evaluate(send, page, `document.querySelector("#role-label")?.textContent ?? ""`);
+    if (!hudBuilder.startsWith("岳坤")) throw new Error(hudBuilder);
+    await screenshot(send, page, path.join(dir, "obsidian.png"));
+    await sleep(1200);
+    const mp4 = await finishRecording(send, page, frames, dir, "cycle-phone.mp4");
+    await copyFile(path.join(dir, "picker.png"), path.join(ARTIFACTS, "cycle-picker.png"));
+    await copyFile(path.join(dir, "names.png"), path.join(ARTIFACTS, "cycle-names.png"));
+    await copyFile(path.join(dir, "rubble.png"), path.join(ARTIFACTS, "cycle-rubble.png"));
+    await copyFile(path.join(dir, "magma.png"), path.join(ARTIFACTS, "cycle-magma.png"));
+    await copyFile(path.join(dir, "obsidian.png"), path.join(ARTIFACTS, "cycle-obsidian.png"));
+    await copyFile(mp4, path.join(ARTIFACTS, "cycle-phone.mp4"));
+    const report = { names, frames: frames.length, seen: pressed.seen, hud: await hud(send, page) };
+    await writeFile(path.join(dir, "hud.json"), `${JSON.stringify(report, null, 2)}\n`);
+    console.log(JSON.stringify(report));
+  });
+}
+
 const command = process.argv[2];
-const commands = { doctor, "two-players": twoPlayers, move: moveStick, skill: skillButton, play, fps, combos };
+const commands = { doctor, "two-players": twoPlayers, move: moveStick, skill: skillButton, play, fps, combos, cycle };
 const run = commands[command];
 if (!run) {
-  console.error("usage: drive.mjs doctor|two-players|move|skill|play|fps|combos");
+  console.error("usage: drive.mjs doctor|two-players|move|skill|play|fps|combos|cycle");
   process.exit(2);
 }
 run().catch((error) => {

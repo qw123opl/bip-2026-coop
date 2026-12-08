@@ -11,7 +11,6 @@ import {
   KNOCK_TICKS,
   LAVA_DAMAGE,
   LAVA_DAMAGE_PERIOD,
-  LAVA_LIFE,
   MINION_HP,
   SLAM_DAMAGE,
   SLAM_STUN_TICKS,
@@ -68,27 +67,30 @@ test("wall slam stuns and damages only when shatter knocks a minion into a build
 });
 
 test("lava replaces fire on shatter rubble or a pit edge and hits harder", () => {
-  let state = addActor(createMatch(), actor("s", 0.5, 0.5, FACE_X, "shatter"));
-  state = addActor(state, actor("e", 0.5, 1.5, FACE_X, "ember"));
+  let state = addActor(createMatch(), actor("b", 6.5, 0.5, FACE_X, "builder"));
+  state = addActor(state, actor("s", 6.5, 0.5, FACE_X, "shatter"));
+  state = addActor(state, actor("e", 6.5, 0.5, FACE_X, "ember"));
+  state = windup(state, [cmd("b", 0, 0, true)]);
+  const cell = indexAt(7.5, 0.5);
+  assert.equal(state.cells[cell]?.t, "wall");
   state = windup(state, [cmd("s", 0, 0, true)]);
-  const pit = indexAt(1.5, 0.5);
-  assert.equal(state.cells[pit]?.t, "pit");
+  assert.equal(state.cells[cell]?.t, "rubble");
   state = windup(state, [cmd("e", 0, 0, true)]);
-  const rim = indexAt(1.5, 1.5);
-  const lava = burnAt(state, rim);
-  assert.equal(lava?.kind, "lava");
-  assert.equal(lava && lava.until - state.tick, LAVA_LIFE);
+  const magma = state.cells[cell];
+  assert.equal(magma?.t, "magma");
+  assert.equal(magma.t === "magma" ? magma.heat : 0, 100);
   assert.equal(state.combos, 1);
-  assert.equal(encodeTiles(state.cells, state.tick)[rim], 9);
+  assert.equal(encodeTiles(state.cells, state.tick)[cell], 14);
 
+  state = removeActor(state, "b");
   state = removeActor(state, "s");
   state = removeActor(state, "e");
-  state.boss.x = 1.5;
-  state.boss.z = 1.5;
+  state.boss.x = 7.5;
+  state.boss.z = 0.5;
   const hp = state.boss.hp;
   while (state.tick % LAVA_DAMAGE_PERIOD !== 0) state = step(state, []);
   assert.equal(state.boss.hp, hp - LAVA_DAMAGE);
-  assert.notEqual(LAVA_DAMAGE, FIRE_DAMAGE);
+  assert.equal(LAVA_DAMAGE, FIRE_DAMAGE * 2);
 
   let ember = addActor(createMatch(), actor("e", 0.5, 0.5, FACE_X, "ember"));
   ember = windup(ember, [cmd("e", 0, 0, true)]);
@@ -97,15 +99,11 @@ test("lava replaces fire on shatter rubble or a pit edge and hits harder", () =>
   assert.equal(solo && solo.until - ember.tick, FIRE_LIFE);
   assert.equal(ember.combos, 0);
 
-  let rubble = addActor(createMatch(), actor("s", 0.5, 0.5, FACE_X, "shatter"));
-  rubble = addActor(rubble, actor("b", 0.5, 0.5, FACE_X, "builder"));
-  rubble = windup(rubble, [cmd("s", 0, 0, true)]);
-  rubble = windup(rubble, [cmd("b", 0, 0, true)]);
-  assert.equal(rubble.cells[indexAt(1.5, 0.5)]?.t, "bridge");
-  rubble = addActor(rubble, actor("e", 1.5, 2.6, Math.PI, "ember"));
-  rubble = windup(rubble, [cmd("e", 0, 0, true)]);
-  assert.equal(burnAt(rubble, indexAt(1.5, 1.5))?.kind, "lava");
-  assert.ok(rubble.combos >= 1);
+  let edge = addActor(createMatch(), actor("e", 0.5, 1.5, FACE_X, "ember"));
+  edge.cells[indexAt(1.5, 0.5)] = { t: "pit", until: edge.tick + 400 };
+  edge = windup(edge, [cmd("e", 0, 0, true)]);
+  assert.equal(burnAt(edge, indexAt(1.5, 1.5))?.kind, "lava");
+  assert.ok(edge.combos >= 1);
 });
 
 test("funnel pays a bonus only when a builder wall pushes or blocks a minion into fire or a pit", () => {
@@ -161,6 +159,22 @@ test("funnel pays a bonus only when a builder wall pushes or blocks a minion int
   assert.equal(COMBO_LABEL.slam, "牆擊");
   assert.equal(COMBO_LABEL.lava, "熔岩");
   assert.equal(COMBO_LABEL.funnel, "漏斗");
+});
+
+test("a wall push into magma still pays the funnel bonus", () => {
+  let state = addActor(createMatch(), actor("b", 0.5, 0.05, FACE_Z, "builder"));
+  state.cells[indexAt(0.5, 2.5)] = { t: "magma", heat: 100, bank: 0, born: state.tick, by: "e" };
+  placeMinion(state, 1, 0.5, 1.5);
+  const hp = minion(state, 1).hp;
+  state = windup(state, [cmd("b", 0, 0, true)]);
+  let found = false;
+  for (let i = 0; i < KNOCK_TICKS + 2; i += 1) {
+    const result = simulateTick(state, []);
+    state = result.state;
+    if (result.fx.some((event) => event.kind === "funnel")) found = true;
+  }
+  assert.equal(found, true);
+  assert.equal(minion(state, 1).hp, hp - FUNNEL_DAMAGE);
 });
 
 test("a wall still pushes a stunned minion out of the new wall", () => {

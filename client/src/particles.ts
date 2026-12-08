@@ -1,7 +1,7 @@
 import { BoxGeometry, Color, InstancedMesh, MeshBasicMaterial, Object3D, type Scene } from "three";
 import { PARTICLE_CAP } from "@bip/shared";
 
-export type Burst = "debris" | "spark" | "dust" | "flash";
+export type Burst = "debris" | "spark" | "dust" | "flash" | "ink";
 
 type Style = { colors: readonly number[]; count: number; speed: number; lift: number; life: number; size: number; gravity: number };
 
@@ -10,6 +10,7 @@ const STYLES: Record<Burst, Style> = {
   spark: { colors: [0xff5a1f, 0xffd27a, 0xffb15a], count: 4, speed: 1.1, lift: 3.6, life: 0.4, size: 0.07, gravity: 4 },
   dust: { colors: [0xe4d5c0, 0xcbb892], count: 3, speed: 0.9, lift: 0.8, life: 0.5, size: 0.14, gravity: 0.5 },
   flash: { colors: [0xffffff, 0xfff3c4], count: 5, speed: 2.4, lift: 1.4, life: 0.25, size: 0.09, gravity: 2 },
+  ink: { colors: [0x1a1408, 0x2a2118, 0x0e0c0a], count: 16, speed: 3.6, lift: 4.2, life: 1.1, size: 0.42, gravity: 7 },
 };
 
 const DUST_PUFF: Style = { colors: [0xe4d5c0, 0xcbb892], count: 1, speed: 0.35, lift: 0.5, life: 0.35, size: 0.12, gravity: 0 };

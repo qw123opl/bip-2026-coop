@@ -1,11 +1,11 @@
 # Terrain combos
 
-Two roles share one room. A shatter knock into a builder wall, ember fire on shatter rubble or a pit edge, or a builder wall feeding a minion into fire or a pit raises the room combo count.
+Two roles share one room. A shatter knock into a builder wall, ember fire on rubble from a broken wall or on a pit edge, or a builder wall feeding a minion into fire or a pit raises the room combo count.
 
 ## Sub-features
 
 - `combo-slam` stuns a minion and adds a combo when a shatter knock hits a wall.
-- `combo-lava` turns pit-edge or rubble fire into lava and adds a combo.
+- `combo-lava` turns rubble, or fire beside a pit, into lava and adds a combo.
 - `combo-funnel` adds a combo when a wall push or a wall block sends a minion into fire or a pit.
 - `combo-hud` shows `連攜 N` for that room.
 
@@ -13,7 +13,7 @@ Two roles share one room. A shatter knock into a builder wall, ember fire on sha
 
 - Join one room as shatter and another as builder.
 - Knock a minion into a wall the builder raised.
-- Switch the second player to ember and ignite a cell beside the new pit.
+- Break that wall, switch the second player to ember, and ignite the rubble.
 - Raise a wall in front of a minion that is walking into fire.
 
 ## Driving it with drive.mjs

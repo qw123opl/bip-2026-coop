@@ -15,7 +15,7 @@ import {
   type Impact,
 } from "./combat";
 import { GRID_ORIGIN, GRID_SIZE, cellCenter, cellIndexAt, inGrid } from "./grid";
-import { PLAYER_RADIUS, TICK_DT, stepMovement } from "./move";
+import { PLAYER_RADIUS, TICK_DT, TICK_RATE, stepMovement } from "./move";
 
 export const FIRE_LIFE = 75;
 export const FIRE_SPREAD_AGE = 12;
@@ -57,9 +57,22 @@ export const SLAM_DAMAGE = 22;
 export const FUNNEL_DAMAGE = 18;
 export const FUNNEL_LOCK_TICKS = 30;
 export const MINION_HP = 48;
+export const WALL_RISE_TICKS = 18;
+export const HANDOFF_BEFORE_TICKS = 15;
+export const HANDOFF_AFTER_TICKS = 30;
+export const MAGMA_HEAT = 100;
+export const HEAT_LOSS_PER_SEC = 8;
+export const RUBBLE_CAP = 16;
+export const RUBBLE_CELLS = 3;
+export const RAIN_CELLS = 5;
+export const RAIN_STUN_TICKS = 30;
+export const BOUNCE_DISTANCE = 0.9;
 
 export const COMBO_LABEL = { slam: "牆擊", lava: "熔岩", funnel: "漏斗" } as const;
 export type ComboKind = keyof typeof COMBO_LABEL;
+
+export const ROLE_LABEL = { builder: "岳坤", shatter: "裂川", ember: "焰璃" } as const;
+export const SKILL_LABEL = { builder: "鎮山錘", shatter: "破壁", ember: "煉石" } as const;
 
 export type Role = "shatter" | "ember" | "builder";
 
@@ -76,8 +89,12 @@ export type Fire = {
 export type Cell =
   | { t: "ground"; fire: Fire | null; rubbleUntil: number }
   | { t: "pit"; until: number }
-  | { t: "wall" }
-  | { t: "bridge"; fire: Fire | null; until: number; rubbleUntil: number };
+  | { t: "wall"; readyAt: number; by: string }
+  | { t: "bridge"; fire: Fire | null; until: number; rubbleUntil: number }
+  | { t: "rubble"; born: number; kind: "stone" | "obsidian" }
+  | { t: "magma"; heat: number; bank: number; born: number; by: string }
+  | { t: "shell" }
+  | { t: "obsidian"; thick: boolean };
 
 export type Cooldowns = Record<Role, number>;
 
@@ -137,17 +154,18 @@ export type SimState = {
   boss: Boss;
   casts: ScheduledCast[];
   combos: number;
+  rubbleClock: number;
 };
 
 export type TickCommand = { id: string; moveX: number; moveZ: number; cast: boolean; aim?: AimPoint | null };
 
-export type FxKind = "shatter" | "ember" | "builder" | "strike" | "pit" | ComboKind;
+export type FxKind = "shatter" | "ember" | "builder" | "strike" | "pit" | "handoff" | ComboKind;
 
 export type FxEvent = { x: number; z: number; amount: number; heavy: boolean; cell: number | null; kind?: FxKind };
 
 export type TickResult = { state: SimState; fx: FxEvent[]; impact: Impact };
 
-export type TileCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11;
+export type TileCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17;
 
 const MINION_SPAWNS: ReadonlyArray<{ x: number; z: number }> = [
   { x: 0.5, z: 7.5 },
@@ -191,6 +209,7 @@ export function createMatch(): SimState {
       stunUntil: 0,
       comboLock: 0,
     })),
+    rubbleClock: 0,
     boss: {
       x: BOSS_SPAWN_X,
       z: BOSS_SPAWN_Z,
@@ -234,6 +253,7 @@ export function simulateTick(state: SimState, commands: TickCommand[]): TickResu
   next.tick += 1;
   const tick = next.tick;
   recoverCells(next);
+  coolMagma(next);
   clearExpiredFire(next.cells, tick);
   impact = stronger(impact, spreadFire(next, fx));
 
@@ -292,6 +312,10 @@ export function encodeTiles(cells: Cell[], tick = 0): TileCode[] {
   for (const cell of cells) {
     if (cell.t === "pit") tiles.push(cellWarns(cell.until, tick) ? 6 : 1);
     else if (cell.t === "wall") tiles.push(2);
+    else if (cell.t === "rubble") tiles.push(cell.kind === "obsidian" ? 13 : 12);
+    else if (cell.t === "magma") tiles.push(14);
+    else if (cell.t === "shell") tiles.push(15);
+    else if (cell.t === "obsidian") tiles.push(cell.thick ? 17 : 16);
     else if (cell.t === "bridge") {
       const warn = cellWarns(cell.until, tick);
       const lava = cell.fire?.kind === "lava";
@@ -326,7 +350,10 @@ export function blockedAt(
     z,
     radius,
     (i, k) => isPitTile(tiles[i + k * GRID_SIZE]),
-    (i, k) => tiles[i + k * GRID_SIZE] === 2,
+    (i, k) => {
+      const tile = tiles[i + k * GRID_SIZE];
+      return tile === 2 || tile === 16 || tile === 17;
+    },
     boss,
   );
 }
@@ -439,41 +466,73 @@ function resolveCasts(state: SimState, fx: FxEvent[]): Impact {
 
 function applyCast(state: SimState, cast: ScheduledCast, caster: Actor, fx: FxEvent[]): Impact {
   if (cast.role === "shatter") return castShatter(state, cast.cells, caster, fx);
-  if (cast.role === "ember") return castEmber(state, cast.cells, fx);
+  if (cast.role === "ember") return castEmber(state, cast.cells, caster, fx);
   return castBuilder(state, cast.cells, caster, fx);
 }
 
 function castShatter(state: SimState, targets: number[], caster: Actor, fx: FxEvent[]): Impact {
-  const until = state.tick + PIT_RECOVER_TICKS;
-  const opened: number[] = [];
-  for (const index of targets) {
-    if (!toPit(state.cells, index, until)) continue;
-    markRubble(state.cells, index, until);
-    opened.push(index);
+  const structures = targets.filter((index) => breakable(state.cells[index]));
+  if (structures.length === 0) {
+    knockMinions(state, caster, targets);
+    return strikeBoss(state, targets, SHATTER_DAMAGE, fx, "shatter");
+  }
+  let refundBuilder: string | null = null;
+  for (const index of structures) {
+    const cell = state.cells[index];
+    if (cell?.t === "wall" && inHandoff(cell.readyAt, state.tick)) refundBuilder = cell.by;
+  }
+  const handoff = refundBuilder !== null;
+  const source = structures[0] ?? targets[0];
+  if (source === undefined) return IMPACT.none;
+  const origin = cellCenter(source);
+  const axis = aimAxis(origin.x - caster.x, origin.z - caster.z, caster.yaw);
+  const span = handoff ? RAIN_CELLS : RUBBLE_CELLS;
+  const landed: number[] = [];
+  let stepI = source % GRID_SIZE;
+  let stepK = Math.floor(source / GRID_SIZE);
+  for (let n = 0; n < span; n += 1) {
+    if (!inGrid(stepI, stepK)) break;
+    const index = stepI + stepK * GRID_SIZE;
+    const kind = state.cells[index]?.t === "obsidian" ? "obsidian" : "stone";
+    if (placeRubble(state, index, kind)) landed.push(index);
+    stepI += axis.di;
+    stepK += axis.dk;
+  }
+  for (const index of structures) {
+    if (state.cells[index]?.t === "wall" || state.cells[index]?.t === "obsidian" || state.cells[index]?.t === "shell") {
+      const kind = state.cells[index]?.t === "obsidian" ? "obsidian" : "stone";
+      if (placeRubble(state, index, kind)) landed.push(index);
+    }
+  }
+  enforceRubbleCap(state);
+  if (handoff && refundBuilder) {
+    halveCooldown(state, refundBuilder, "builder");
+    stunLanding(state, landed);
+    noteHandoff(fx, origin.x, origin.z, source);
+  }
+  for (const index of landed) {
     const center = cellCenter(index);
     fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: index, kind: "shatter" });
   }
-  buryMinions(state);
-  knockMinions(state, caster, opened);
-  let overlaps = false;
-  for (const index of targets) {
-    if (bossHitsCell(state.boss, index)) overlaps = true;
-  }
-  if (!overlaps || !hurtBoss(state.boss, SHATTER_DAMAGE, state.tick)) return IMPACT.none;
-  fx.push({
-    x: state.boss.x,
-    z: state.boss.z,
-    amount: SHATTER_DAMAGE,
-    heavy: true,
-    cell: null,
-    kind: "shatter",
-  });
-  return IMPACT.heavy;
+  knockMinions(state, caster, landed.length > 0 ? landed : targets);
+  return strikeBoss(state, targets, SHATTER_DAMAGE, fx, "shatter");
 }
 
-function castEmber(state: SimState, targets: number[], fx: FxEvent[]): Impact {
+function castEmber(state: SimState, targets: number[], caster: Actor, fx: FxEvent[]): Impact {
   const index = targets[0];
   if (index === undefined) return IMPACT.none;
+  const rubble = state.cells[index];
+  if (rubble?.t === "rubble" && rubble.kind === "stone") {
+    const blob = connectedStone(state, index);
+    const heat = MAGMA_HEAT / blob.length;
+    for (const cell of blob) {
+      state.cells[cell] = { t: "magma", heat, bank: 0, born: state.tick, by: caster.id };
+    }
+    const center = cellCenter(index);
+    fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: index, kind: "ember" });
+    noteCombo(state, fx, "lava", center.x, center.z, 0);
+    return IMPACT.heavy;
+  }
   const fire = ignite(state.cells, index, state.tick, index, false);
   if (!fire) return IMPACT.none;
   const center = cellCenter(index);
@@ -496,12 +555,25 @@ function castBuilder(state: SimState, targets: number[], caster: Actor, fx: FxEv
     }
     return IMPACT.none;
   }
+  if (state.cells[first]?.t === "magma") {
+    if (playerCoversCell(state, first)) return IMPACT.none;
+    const magma = state.cells[first];
+    const thick = inHandoff(magma.born, state.tick);
+    state.cells[first] = { t: "obsidian", thick };
+    if (thick) {
+      halveCooldown(state, magma.by, "ember");
+      noteHandoff(fx, cellCenter(first).x, cellCenter(first).z, first);
+    }
+    const center = cellCenter(first);
+    fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: first, kind: "builder" });
+    return thick ? IMPACT.heavy : IMPACT.none;
+  }
   if (state.cells[first]?.t !== "ground") return IMPACT.none;
   const raised: number[] = [];
   for (const index of targets) {
     if (state.cells[index]?.t !== "ground") continue;
     if (playerCoversCell(state, index)) continue;
-    state.cells[index] = { t: "wall" };
+    state.cells[index] = { t: "wall", readyAt: state.tick + WALL_RISE_TICKS, by: caster.id };
     raised.push(index);
     const center = cellCenter(index);
     fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: index, kind: "builder" });
@@ -518,24 +590,110 @@ function castBuilder(state: SimState, targets: number[], caster: Actor, fx: FxEv
   return damaged ? IMPACT.heavy : IMPACT.none;
 }
 
-function markRubble(cells: Cell[], index: number, until: number): void {
-  const i = index % GRID_SIZE;
-  const k = Math.floor(index / GRID_SIZE);
-  for (const [di, dk] of NEIGHBORS) {
-    const ni = i + di;
-    const nk = k + dk;
-    if (!inGrid(ni, nk)) continue;
-    const cell = cells[ni + nk * GRID_SIZE];
-    if (!openCell(cell)) continue;
-    if (until > cell.rubbleUntil) cell.rubbleUntil = until;
+function breakable(cell: Cell | undefined): boolean {
+  return cell?.t === "wall" || cell?.t === "obsidian" || cell?.t === "shell";
+}
+
+function inHandoff(doneAt: number, tick: number): boolean {
+  return tick >= doneAt - HANDOFF_BEFORE_TICKS && tick <= doneAt + HANDOFF_AFTER_TICKS;
+}
+
+function halveCooldown(state: SimState, actorId: string, role: Role): void {
+  const actor = state.actors.find((item) => item.id === actorId);
+  if (!actor) return;
+  actor.cd[role] = Math.floor(actor.cd[role] / 2);
+}
+
+function noteHandoff(fx: FxEvent[], x: number, z: number, cell: number): void {
+  fx.push({ x, z, amount: 0, heavy: true, cell, kind: "handoff" });
+}
+
+function placeRubble(state: SimState, index: number, kind: "stone" | "obsidian"): boolean {
+  const cell = state.cells[index];
+  if (!cell) return false;
+  if (cell.t !== "ground" && cell.t !== "shell" && cell.t !== "wall" && cell.t !== "obsidian") return false;
+  state.rubbleClock += 1;
+  state.cells[index] = { t: "rubble", born: state.rubbleClock, kind };
+  return true;
+}
+
+function enforceRubbleCap(state: SimState): void {
+  while (countRubble(state) > RUBBLE_CAP) {
+    let oldest = -1;
+    let born = Infinity;
+    for (let index = 0; index < state.cells.length; index += 1) {
+      const cell = state.cells[index];
+      if (cell?.t !== "rubble" || cell.born >= born) continue;
+      born = cell.born;
+      oldest = index;
+    }
+    if (oldest < 0) return;
+    state.cells[oldest] = { t: "ground", fire: null, rubbleUntil: 0 };
   }
 }
 
-function toPit(cells: Cell[], index: number, until: number): boolean {
-  const cell = cells[index];
-  if (!cell || (cell.t !== "ground" && cell.t !== "bridge" && cell.t !== "wall")) return false;
-  cells[index] = { t: "pit", until };
-  return true;
+function countRubble(state: SimState): number {
+  let total = 0;
+  for (const cell of state.cells) if (cell.t === "rubble") total += 1;
+  return total;
+}
+
+function connectedStone(state: SimState, start: number): number[] {
+  const seen = new Set<number>();
+  const pending = [start];
+  const blob: number[] = [];
+  while (pending.length > 0) {
+    const index = pending.pop();
+    if (index === undefined || seen.has(index)) continue;
+    seen.add(index);
+    const cell = state.cells[index];
+    if (cell?.t !== "rubble" || cell.kind !== "stone") continue;
+    blob.push(index);
+    const i = index % GRID_SIZE;
+    const k = Math.floor(index / GRID_SIZE);
+    for (const [di, dk] of NEIGHBORS) {
+      const ni = i + di;
+      const nk = k + dk;
+      if (!inGrid(ni, nk)) continue;
+      pending.push(ni + nk * GRID_SIZE);
+    }
+  }
+  return blob;
+}
+
+function stunLanding(state: SimState, cells: number[]): void {
+  for (const minion of state.minions) {
+    if (!minion.alive) continue;
+    for (const index of cells) {
+      const spot = cellCenter(index);
+      if (Math.hypot(minion.x - spot.x, minion.z - spot.z) > 0.55) continue;
+      minion.stunUntil = state.tick + RAIN_STUN_TICKS;
+      minion.flashUntil = minion.stunUntil;
+    }
+  }
+}
+
+function strikeBoss(state: SimState, targets: number[], damage: number, fx: FxEvent[], kind: FxKind): Impact {
+  let overlaps = false;
+  for (const index of targets) {
+    if (bossHitsCell(state.boss, index)) overlaps = true;
+  }
+  if (!overlaps || !hurtBoss(state.boss, damage, state.tick)) return IMPACT.none;
+  fx.push({ x: state.boss.x, z: state.boss.z, amount: damage, heavy: true, cell: null, kind });
+  return IMPACT.heavy;
+}
+
+function coolMagma(state: SimState): void {
+  for (let index = 0; index < state.cells.length; index += 1) {
+    const cell = state.cells[index];
+    if (cell?.t !== "magma") continue;
+    cell.bank += HEAT_LOSS_PER_SEC;
+    if (cell.bank >= TICK_RATE) {
+      cell.bank -= TICK_RATE;
+      cell.heat -= 1;
+    }
+    if (cell.heat <= 0) state.cells[index] = { t: "shell" };
+  }
 }
 
 function recoverCells(state: SimState): void {
@@ -659,6 +817,7 @@ function stepMinions(state: SimState, fx: FxEvent[]): Impact {
         const clipped = Math.hypot(moved.x - tryX, moved.z - tryZ) > 1e-6;
         minion.x = moved.x;
         minion.z = moved.z;
+        if (clipped) bounceOffObsidian(state, minion, tryX, tryZ);
         if (
           clipped &&
           state.tick >= minion.comboLock &&
@@ -756,12 +915,6 @@ function killMinion(state: SimState, minion: Minion): void {
   minion.respawnAt = state.tick + MINION_RESPAWN_TICKS;
 }
 
-function buryMinions(state: SimState): void {
-  for (const minion of state.minions) {
-    if (minion.alive && centerIsPit(state, minion.x, minion.z)) killMinion(state, minion);
-  }
-}
-
 function resolveBossPit(state: SimState, fx: FxEvent[]): boolean {
   const boss = state.boss;
   if (!boss.alive || !centerIsPit(state, boss.x, boss.z)) return false;
@@ -780,7 +933,7 @@ function nearestFloor(state: SimState, x: number, z: number): { x: number; z: nu
   let bestDist = Infinity;
   for (let index = 0; index < state.cells.length; index += 1) {
     const cell = state.cells[index];
-    if (!cell || (cell.t !== "ground" && cell.t !== "bridge")) continue;
+    if (!cell || !walkable(cell)) continue;
     const center = cellCenter(index);
     const dist = Math.hypot(center.x - x, center.z - z);
     if (dist < bestDist) {
@@ -798,7 +951,8 @@ function centerIsPit(state: SimState, x: number, z: number): boolean {
 
 function centerIsWall(state: SimState, x: number, z: number): boolean {
   const index = cellIndexAt(x, z);
-  return index !== null && state.cells[index]?.t === "wall";
+  const cell = index === null ? undefined : state.cells[index];
+  return cell?.t === "wall" || cell?.t === "obsidian";
 }
 
 function outsideGrid(x: number, z: number): boolean {
@@ -814,7 +968,7 @@ function minionProbe(state: SimState): (x: number, z: number) => boolean {
       z,
       MINION_RADIUS,
       (i, k) => cellAt(state, i, k)?.t === "pit",
-      (i, k) => cellAt(state, i, k)?.t === "wall",
+      (i, k) => blocks(cellAt(state, i, k)),
       null,
     );
 }
@@ -903,6 +1057,10 @@ function standingBurn(state: SimState): { damage: number; period: number } | nul
   const index = cellIndexAt(state.boss.x, state.boss.z);
   if (index === null) return null;
   const cell = state.cells[index];
+  if (cell?.t === "magma") {
+    const damage = Math.max(1, Math.round((FIRE_DAMAGE * 2 * cell.heat) / MAGMA_HEAT));
+    return { damage, period: LAVA_DAMAGE_PERIOD };
+  }
   if (!openCell(cell) || !cell.fire) return null;
   if (cell.fire.kind === "lava") return { damage: LAVA_DAMAGE, period: LAVA_DAMAGE_PERIOD };
   return { damage: FIRE_DAMAGE, period: FIRE_DAMAGE_PERIOD };
@@ -942,6 +1100,7 @@ function centerBurn(state: SimState, x: number, z: number): boolean {
   const index = cellIndexAt(x, z);
   if (index === null) return false;
   const cell = state.cells[index];
+  if (cell?.t === "magma") return true;
   return openCell(cell) && cell.fire !== null;
 }
 
@@ -983,19 +1142,55 @@ function playerProbe(state: SimState): (x: number, z: number) => boolean {
       z,
       PLAYER_RADIUS,
       (i, k) => cellAt(state, i, k)?.t === "pit",
-      (i, k) => cellAt(state, i, k)?.t === "wall",
+      (i, k) => blocks(cellAt(state, i, k)),
       state.boss,
     );
 }
 
 function bossProbe(state: SimState): (x: number, z: number) => boolean {
   return (x, z) =>
-    destinationBlocked(x, z, BOSS_RADIUS, (i, k) => cellAt(state, i, k)?.t === "pit", (i, k) => cellAt(state, i, k)?.t === "wall", null);
+    destinationBlocked(x, z, BOSS_RADIUS, (i, k) => cellAt(state, i, k)?.t === "pit", (i, k) => blocks(cellAt(state, i, k)), null);
 }
 
 function cellAt(state: SimState, i: number, k: number): Cell | undefined {
   if (!inGrid(i, k)) return undefined;
   return state.cells[i + k * GRID_SIZE];
+}
+
+function blocks(cell: Cell | undefined): boolean {
+  return cell?.t === "wall" || cell?.t === "obsidian";
+}
+
+function walkable(cell: Cell): boolean {
+  return cell.t === "ground" || cell.t === "bridge" || cell.t === "rubble" || cell.t === "magma" || cell.t === "shell";
+}
+
+function bounceOffObsidian(state: SimState, minion: Minion, x: number, z: number): void {
+  const hit = obsidianContact(state, x, z);
+  if (!hit) return;
+  const origin = cellCenter(hit.index);
+  const dx = minion.x - origin.x;
+  const dz = minion.z - origin.z;
+  const dist = Math.hypot(dx, dz) || 1;
+  const reach = BOUNCE_DISTANCE * (hit.thick ? 2 : 1);
+  const pushed = slide(minion.x, minion.z, (dx / dist) * reach, (dz / dist) * reach, minionProbe(state));
+  minion.x = pushed.x;
+  minion.z = pushed.z;
+}
+
+function obsidianContact(state: SimState, x: number, z: number): { index: number; thick: boolean } | null {
+  const i0 = Math.max(0, Math.floor(x - MINION_RADIUS - GRID_ORIGIN));
+  const i1 = Math.min(GRID_SIZE - 1, Math.floor(x + MINION_RADIUS - GRID_ORIGIN));
+  const k0 = Math.max(0, Math.floor(z - MINION_RADIUS - GRID_ORIGIN));
+  const k1 = Math.min(GRID_SIZE - 1, Math.floor(z + MINION_RADIUS - GRID_ORIGIN));
+  for (let k = k0; k <= k1; k += 1) {
+    for (let i = i0; i <= i1; i += 1) {
+      const cell = cellAt(state, i, k);
+      if (cell?.t !== "obsidian" || !circleHitsCell(x, z, MINION_RADIUS, i, k)) continue;
+      return { index: i + k * GRID_SIZE, thick: cell.thick };
+    }
+  }
+  return null;
 }
 
 function destinationBlocked(

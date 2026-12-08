@@ -1,6 +1,7 @@
 import {
   BufferGeometry,
   CapsuleGeometry,
+  MeshBasicMaterial,
   ConeGeometry,
   CylinderGeometry,
   Group,
@@ -142,7 +143,8 @@ export type Hero = {
 
 export function createHero(): Hero {
   const group = new Group();
-  const ring = new Mesh(new TorusGeometry(0.42, 0.035, 6, 18), basic(IVORY, 0.9));
+  const ringColor: Record<Role, number> = { builder: VEST, shatter: 0x5f7f8a, ember: 0xff5a1f };
+  const ring = new Mesh(new TorusGeometry(0.42, 0.035, 6, 18), basic(ringColor.shatter, 0.9));
   ring.rotation.x = Math.PI / 2;
   ring.position.y = 0.03;
   ring.visible = false;
@@ -165,6 +167,7 @@ export function createHero(): Hero {
       bodies.shatter.visible = next === "shatter";
       bodies.ember.visible = next === "ember";
       bodies.builder.visible = next === "builder";
+      if (ring.material instanceof MeshBasicMaterial) ring.material.color.setHex(ringColor[next]);
     },
     setCasting(next) {
       if (next === casting) return;
