@@ -108,6 +108,35 @@ test("matrix run warms up for 2s then measures 5s for every combo", () => {
   assert.equal(firstMeasureStart + 5000, 7000);
 });
 
+test("a background gap restarts the same combo and keeps the row at the real frame rate", () => {
+  const combos = matrixCombos();
+  let phase = startRun(0);
+  let step = stepRun(phase, 2000, 16, 80, combos);
+  phase = step.phase;
+  assert.equal(phase.t, "measure");
+  step = stepRun(phase, 3000, 16.7, 80, combos);
+  phase = step.phase;
+  assert.equal(step.row, null);
+  step = stepRun(phase, 63000, 60000, 80, combos);
+  assert.equal(step.row, null);
+  assert.equal(step.phase.t, "warmup");
+  if (step.phase.t === "warmup") assert.equal(step.phase.index, 0);
+  phase = step.phase;
+  let now = 63000;
+  let guard = 0;
+  while (!step.row) {
+    now += 100;
+    step = stepRun(phase, now, 16.7, 80, combos);
+    phase = step.phase;
+    guard += 1;
+    if (guard > 200) throw new Error("row did not finish");
+  }
+  assert.equal(step.row.playerTris, 4000);
+  assert.ok(step.row.avgFps > 50, String(step.row.avgFps));
+  assert.equal(phase.t, "warmup");
+  if (phase.t === "warmup") assert.equal(phase.index, 1);
+});
+
 test("bind pose skinning keeps vertices on the body", () => {
   const figure = buildHumanoid(4000);
   const actor = figure.spawn(new MeshBasicMaterial());

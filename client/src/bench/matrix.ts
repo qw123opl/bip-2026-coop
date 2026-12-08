@@ -1,6 +1,8 @@
 import { median, summarize, type BenchRow } from "./metrics.ts";
 import { MEASURE_MS, WARMUP_MS, type BenchSpec } from "./spec.ts";
 
+const GAP_MS = 500;
+
 export type RunPhase =
   | { t: "idle" }
   | { t: "warmup"; index: number; until: number }
@@ -19,6 +21,13 @@ export function stepRun(
   combos: readonly BenchSpec[],
 ): { phase: RunPhase; apply: BenchSpec | null; row: BenchRow | null } {
   if (phase.t === "idle" || phase.t === "done") return { phase, apply: null, row: null };
+  if (frameMs >= GAP_MS) {
+    return {
+      phase: { t: "warmup", index: phase.index, until: now + WARMUP_MS },
+      apply: combos[phase.index] ?? null,
+      row: null,
+    };
+  }
   if (phase.t === "warmup") {
     if (now < phase.until) return { phase, apply: null, row: null };
     return {
