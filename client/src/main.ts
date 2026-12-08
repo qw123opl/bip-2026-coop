@@ -1,7 +1,7 @@
 import {
   AIM_RANGE,
+  ENEMY_CAP,
   GRID_SIZE,
-  MINION_COUNT,
   TICK_RATE,
   ROLE_LABEL,
   SKILL_LABEL,
@@ -24,13 +24,32 @@ const canvas = document.querySelector<HTMLCanvasElement>("#view");
 const roomLabel = document.querySelector<HTMLButtonElement>("#room-label");
 const countLabel = document.querySelector<HTMLElement>("#count-label");
 const comboLabel = document.querySelector<HTMLElement>("#combo-label");
+const riftLabel = document.querySelector<HTMLElement>("#rift-label");
 const roleLabel = document.querySelector<HTMLElement>("#role-label");
 const banner = document.querySelector<HTMLElement>("#banner");
+const toast = document.querySelector<HTMLElement>("#toast");
+const victoryPanel = document.querySelector<HTMLElement>("#victory");
+const victoryTime = document.querySelector<HTMLElement>("#victory-time");
+const restartButton = document.querySelector<HTMLButtonElement>("#restart");
 const hint = document.querySelector<HTMLElement>("#hint");
 const shakeToggle = document.querySelector<HTMLButtonElement>("#shake-toggle");
 const muteToggle = document.querySelector<HTMLButtonElement>("#mute-toggle");
 
-if (!canvas || !roomLabel || !countLabel || !comboLabel || !banner || !hint || !shakeToggle || !muteToggle) {
+if (
+  !canvas ||
+  !roomLabel ||
+  !countLabel ||
+  !comboLabel ||
+  !riftLabel ||
+  !banner ||
+  !toast ||
+  !victoryPanel ||
+  !victoryTime ||
+  !restartButton ||
+  !hint ||
+  !shakeToggle ||
+  !muteToggle
+) {
   throw new Error("missing HUD elements");
 }
 
@@ -38,6 +57,10 @@ const view = canvas;
 const roomButton = roomLabel;
 const countText = countLabel;
 const comboText = comboLabel;
+const riftText = riftLabel;
+const toastEl = toast;
+const victoryEl = victoryPanel;
+const victoryTimeEl = victoryTime;
 const bannerEl = banner;
 const hintEl = hint;
 const shakeButton = shakeToggle;
@@ -108,6 +131,10 @@ else {
   }
 }
 
+restartButton.addEventListener("click", () => {
+  net?.restart();
+});
+
 roomButton.addEventListener("click", () => {
   const share = location.href;
   navigator.clipboard?.writeText(share).then(
@@ -127,7 +154,8 @@ let frameId = 0;
 let last = performance.now();
 let latest: RenderFrame | null = null;
 const NO_CELLS: readonly number[] = [];
-const windingFrame = new Uint32Array(MINION_COUNT + 1);
+const windingFrame = new Uint32Array(ENEMY_CAP * 4);
+let toastUntil = 0;
 let cueFrame = 1;
 let bossWinding = false;
 
@@ -142,6 +170,17 @@ function frame(now: number): void {
   latest = view;
   paintSkill(view);
   comboText.textContent = `連攜 ${view.combos}`;
+  const sealed = view.rifts.filter((rift) => rift.sealed).length;
+  riftText.textContent = `裂口 ${sealed}/${view.rifts.length}`;
+  victoryEl.hidden = view.victory === null;
+  if (view.victory) victoryTimeEl.textContent = `用時 ${view.victory.seconds} 秒`;
+  if (view.fx.some((event) => event.kind === "soft")) {
+    toastEl.hidden = false;
+    toastEl.textContent = "不夠硬";
+    toastUntil = now + 1400;
+  } else if (now > toastUntil) {
+    toastEl.hidden = true;
+  }
   if (drive) publishDrive(view);
   playCues(view);
   world.frame(dt, view, previewCells(view));
@@ -198,7 +237,7 @@ function playCues(frameView: RenderFrame): void {
   if (bossNow && !bossWinding) fresh = true;
   bossWinding = bossNow;
   for (const minion of frameView.minions) {
-    if (minion.windup?.phase !== "windup" || minion.id < 0 || minion.id > MINION_COUNT) continue;
+    if (minion.windup?.phase !== "windup" || minion.id < 0 || minion.id >= windingFrame.length) continue;
     if (windingFrame[minion.id] !== cueFrame - 1) fresh = true;
     windingFrame[minion.id] = cueFrame;
   }
@@ -314,6 +353,10 @@ function blankFrame(role: Role): RenderFrame {
     fx: [],
     impact: 0,
     combos: 0,
+    rifts: [],
+    pure: [],
+    warn: [],
+    victory: null,
     self: { role, cd: 0 },
   };
 }
@@ -328,9 +371,25 @@ function publishDrive(frameView: RenderFrame): void {
   driveFrame.minions = frameView.minions.map((minion) => ({ id: minion.id, x: minion.x, z: minion.z }));
   driveFrame.tiles = frameView.tiles;
   driveFrame.combos = frameView.combos;
+  driveFrame.rifts = frameView.rifts;
+  driveFrame.pure = frameView.pure;
+  driveFrame.warn = frameView.warn;
+  driveFrame.victory = frameView.victory;
+  driveFrame.boss = frameView.boss ? { x: frameView.boss.x, z: frameView.boss.z, alive: frameView.boss.alive } : null;
   driveFrame.fx = frameView.fx.map((event) => event.kind ?? "");
   for (const kind of driveFrame.fx) {
-    if ((kind === "slam" || kind === "lava" || kind === "funnel" || kind === "handoff") && !driveFrame.seen.includes(kind)) {
+    if (
+      (kind === "slam" ||
+        kind === "lava" ||
+        kind === "funnel" ||
+        kind === "handoff" ||
+        kind === "soft" ||
+        kind === "seal" ||
+        kind === "mud" ||
+        kind === "ash" ||
+        kind === "victory") &&
+      !driveFrame.seen.includes(kind)
+    ) {
       driveFrame.seen.push(kind);
     }
   }
@@ -341,6 +400,11 @@ const driveFrame = {
   minions: [] as Array<{ id: number; x: number; z: number }>,
   tiles: [] as RenderFrame["tiles"],
   combos: 0,
+  rifts: [] as RenderFrame["rifts"],
+  pure: [] as number[],
+  warn: [] as number[],
+  victory: null as RenderFrame["victory"],
+  boss: null as { x: number; z: number; alive: boolean } | null,
   fx: [] as string[],
   seen: [] as string[],
 };

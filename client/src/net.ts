@@ -11,6 +11,7 @@ import {
   type Impact,
   type MinionView,
   type PlayerState,
+  type RiftView,
   type Role,
   type ServerMessage,
   type SkillSlot,
@@ -43,6 +44,10 @@ export type RenderFrame = {
   /** Strongest impact since the previous frame. */
   impact: Impact;
   combos: number;
+  rifts: RiftView[];
+  pure: number[];
+  warn: number[];
+  victory: { seconds: number } | null;
   self: { role: Role; cd: number };
 };
 
@@ -78,6 +83,7 @@ export function createNet(options: {
   tick: (dt: number, move: Move) => void;
   sample: (now: number, dt: number) => RenderFrame;
   skill: (slot: SkillSlot, x?: number, z?: number) => void;
+  restart: () => void;
   switchRole: (role: Role) => void;
   cooldown: () => number;
   close: () => void;
@@ -108,6 +114,10 @@ export function createNet(options: {
   const pendingFx: FxEvent[] = [];
   let pendingImpact: Impact = 0;
   let combos = 0;
+  let rifts: RiftView[] = [];
+  let pure: number[] = [];
+  let warn: number[] = [];
+  let victory: { seconds: number } | null = null;
   let serverSkill: 0 | 1 | 2 | 3 = 0;
   let flashSlot: 0 | 1 | 2 | 3 = 0;
   let flashUntil = 0;
@@ -116,7 +126,7 @@ export function createNet(options: {
 
   connect();
 
-  return { tick, sample, skill, switchRole, cooldown, close };
+  return { tick, sample, skill, restart, switchRole, cooldown, close };
 
   function connect(): void {
     if (closedByUs) return;
@@ -208,6 +218,11 @@ export function createNet(options: {
     socket.send(JSON.stringify({ t: "skill", slot, ...aim }));
   }
 
+  function restart(): void {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(JSON.stringify({ t: "restart" }));
+  }
+
   function switchRole(role: Role): void {
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     socket.send(JSON.stringify({ t: "role", role }));
@@ -252,7 +267,21 @@ export function createNet(options: {
     const fx = pendingFx.splice(0, pendingFx.length);
     const impact = pendingImpact;
     pendingImpact = 0;
-    return { players, tiles, boss, minions, casts, fx, impact, combos, self: { role: myRole, cd: myCd } };
+    return {
+      players,
+      tiles,
+      boss,
+      minions,
+      casts,
+      fx,
+      impact,
+      combos,
+      rifts,
+      pure,
+      warn,
+      victory,
+      self: { role: myRole, cd: myCd },
+    };
   }
 
   function applyPlayers(players: PlayerState[], ack: number, now: number): void {
@@ -342,6 +371,10 @@ export function createNet(options: {
     if (message.fx.length > 0) pendingFx.push(...message.fx);
     if (message.impact > pendingImpact) pendingImpact = message.impact;
     combos = message.combos;
+    rifts = message.rifts;
+    pure = message.pure;
+    warn = message.warn;
+    victory = message.victory;
   }
 
   function close(): void {

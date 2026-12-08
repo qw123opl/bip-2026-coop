@@ -112,7 +112,7 @@ test("a minion strike hits whoever stays in the circle and misses whoever left i
 });
 
 function actor(id: string, x: number, z: number, role: Actor["role"]): Actor {
-  return { id, x, z, yaw: FACE_X, role, cd: emptyCooldowns() };
+  return { id, x, z, yaw: FACE_X, role, cd: emptyCooldowns(), hp: 100, maxHp: 100, pureStay: 0 };
 }
 
 function cmd(id: string, moveX: number, moveZ: number): TickCommand {

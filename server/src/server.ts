@@ -5,14 +5,20 @@ import {
   MAX_PLAYERS,
   SKILL_FLASH_TICKS,
   TICK_RATE,
+  PLAYER_SPAWNS,
   addActor,
   createMatch,
   encodeTiles,
   emptyCooldowns,
   isSkillSlot,
+  pureCells,
   removeActor,
+  restartMatch,
+  riftClockFromEnv,
+  riftViews,
   setActorRole,
   simulateTick,
+  warnCells,
   type AimPoint,
   type BossView,
   type CastView,
@@ -35,12 +41,7 @@ const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const MAX_INPUTS_PER_SEC = 60;
 export const RESUME_GRACE_MS = 5_000;
 
-const SPAWNS: ReadonlyArray<{ x: number; z: number }> = [
-  { x: -1.15, z: 0.35 },
-  { x: 1.15, z: 0.35 },
-  { x: -1.15, z: -1.45 },
-  { x: 1.15, z: -1.45 },
-];
+const SPAWNS = PLAYER_SPAWNS;
 
 type Command = { seq: number; x: number; z: number };
 
@@ -109,6 +110,7 @@ export function startGameServer(options: { host: string; port: number }): Promis
       if (msg.t === "input") applyInput(player, msg);
       else if (msg.t === "skill") applySkill(player, msg);
       else if (msg.t === "role") applyRole(player, msg);
+      else if (msg.t === "restart") applyRestart(player);
     });
 
     ws.on("close", () => {
@@ -197,6 +199,28 @@ export function startGameServer(options: { host: string; port: number }): Promis
     player.pendingAim = msg.x !== undefined && msg.z !== undefined ? { x: msg.x, z: msg.z } : null;
   }
 
+  function applyRestart(player: Player): void {
+    const room = rooms.get(player.roomCode);
+    if (!room) return;
+    room.sim = restartMatch(room.sim);
+    let index = 0;
+    for (const seated of room.players.values()) {
+      const spawn = SPAWNS[index] ?? SPAWNS[0];
+      const actor = room.sim.actors.find((item) => item.id === seated.id);
+      if (actor && spawn) {
+        actor.x = spawn.x;
+        actor.z = spawn.z;
+        actor.yaw = Math.atan2(-spawn.x, -spawn.z);
+      }
+      seated.skill = 0;
+      seated.pending = 0;
+      seated.pendingAim = null;
+      index += 1;
+    }
+    room.fx = [];
+    room.impact = 0;
+  }
+
   function applyRole(player: Player, msg: Extract<ClientMessage, { t: "role" }>): void {
     if (!allowInput(player)) return;
     const room = rooms.get(player.roomCode);
@@ -281,7 +305,14 @@ export function startGameServer(options: { host: string; port: number }): Promis
   function getOrCreateRoom(code: string): Room {
     const existing = rooms.get(code);
     if (existing) return existing;
-    const room: Room = { code, sim: createMatch(), fx: [], impact: 0, players: new Map() };
+    const clock = riftClockFromEnv(process.env);
+    const room: Room = {
+      code,
+      sim: createMatch(clock ? { clock } : undefined),
+      fx: [],
+      impact: 0,
+      players: new Map(),
+    };
     rooms.set(code, room);
     return room;
   }
@@ -344,6 +375,8 @@ function snapshotPlayers(room: Room): PlayerState[] {
       skill: player.skill,
       role: actor.role,
       cd: actor.cd[actor.role],
+      hp: round3(actor.hp),
+      maxHp: round3(actor.maxHp),
     });
   }
   return states;
@@ -358,6 +391,10 @@ function worldFields(room: Room): {
   impact: Impact;
   shake: boolean;
   combos: number;
+  rifts: ReturnType<typeof riftViews>;
+  pure: number[];
+  warn: number[];
+  victory: { seconds: number } | null;
 } {
   const boss = room.sim.boss;
   const tick = room.sim.tick;
@@ -371,6 +408,7 @@ function worldFields(room: Room): {
         z: round3(minion.z),
         yaw: round3(minion.yaw),
         flash: minion.flashUntil >= tick,
+        ash: minion.ashUntil > 0,
         windup: windupView(minion.telegraph),
       })),
     boss: {
@@ -394,6 +432,10 @@ function worldFields(room: Room): {
     impact: room.impact,
     shake: room.impact > 0,
     combos: room.sim.combos,
+    rifts: riftViews(room.sim),
+    pure: pureCells(room.sim),
+    warn: warnCells(room.sim),
+    victory: room.sim.victory ? { seconds: room.sim.victory.seconds } : null,
   };
 }
 
@@ -476,6 +518,7 @@ function parseClientMessage(data: RawData): ClientMessage | null {
     if (z !== undefined && !isFiniteNumber(z)) return null;
     return { t: "skill", slot, ...(isFiniteNumber(x) && isFiniteNumber(z) ? { x, z } : {}) };
   }
+  if (kind === "restart") return { t: "restart" };
   if (kind === "role") {
     const role = (value as { role?: unknown }).role;
     if (typeof role !== "string") return null;

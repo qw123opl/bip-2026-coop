@@ -16,6 +16,26 @@ import {
 } from "./combat";
 import { GRID_ORIGIN, GRID_SIZE, cellCenter, cellIndexAt, inGrid } from "./grid";
 import { PLAYER_RADIUS, TICK_DT, TICK_RATE, stepMovement } from "./move";
+import {
+  ASH_TICKS,
+  DEFAULT_RIFT_CLOCK,
+  ENEMY_CAP,
+  MUD_RADIUS,
+  PLAYER_MAX_HP,
+  PURE_RADIUS,
+  RIFT_LAYOUT,
+  buildRifts,
+  cellsWithin,
+  riftView,
+  secondsAt,
+  spawnCandidates,
+  touchesRift,
+  type Rift,
+  type RiftClock,
+  type RiftSpec,
+  type RiftView,
+  type Victory,
+} from "./rift";
 
 export const FIRE_LIFE = 75;
 export const FIRE_SPREAD_AGE = 12;
@@ -98,7 +118,17 @@ export type Cell =
 
 export type Cooldowns = Record<Role, number>;
 
-export type Actor = { id: string; x: number; z: number; yaw: number; role: Role; cd: Cooldowns };
+export type Actor = {
+  id: string;
+  x: number;
+  z: number;
+  yaw: number;
+  role: Role;
+  cd: Cooldowns;
+  hp: number;
+  maxHp: number;
+  pureStay: number;
+};
 
 export type SlideCause = "shatter" | "wall";
 
@@ -121,6 +151,7 @@ export type Minion = {
   hp: number;
   stunUntil: number;
   comboLock: number;
+  ashUntil: number;
 };
 
 export type Boss = {
@@ -155,11 +186,27 @@ export type SimState = {
   casts: ScheduledCast[];
   combos: number;
   rubbleClock: number;
+  rifts: Rift[];
+  clock: RiftClock;
+  layout: RiftSpec[];
+  victory: Victory | null;
 };
 
 export type TickCommand = { id: string; moveX: number; moveZ: number; cast: boolean; aim?: AimPoint | null };
 
-export type FxKind = "shatter" | "ember" | "builder" | "strike" | "pit" | "handoff" | ComboKind;
+export type FxKind =
+  | "shatter"
+  | "ember"
+  | "builder"
+  | "strike"
+  | "pit"
+  | "handoff"
+  | "soft"
+  | "seal"
+  | "mud"
+  | "ash"
+  | "victory"
+  | ComboKind;
 
 export type FxEvent = { x: number; z: number; amount: number; heavy: boolean; cell: number | null; kind?: FxKind };
 
@@ -185,30 +232,18 @@ const NEIGHBORS: ReadonlyArray<readonly [number, number]> = [
   [0, -1],
 ];
 
-export function createMatch(): SimState {
+export function createMatch(options?: { clock?: RiftClock; layout?: readonly RiftSpec[] }): SimState {
   const cells: Cell[] = [];
   for (let n = 0; n < GRID_SIZE * GRID_SIZE; n += 1) {
     cells.push({ t: "ground", fire: null, rubbleUntil: 0 });
   }
+  const clock = options?.clock ?? DEFAULT_RIFT_CLOCK;
+  const layout = [...(options?.layout ?? RIFT_LAYOUT)];
   return {
     tick: 0,
     cells,
     actors: [],
-    minions: MINION_SPAWNS.slice(0, MINION_COUNT).map((spot, index) => ({
-      id: index + 1,
-      x: spot.x,
-      z: spot.z,
-      yaw: 0,
-      alive: true,
-      respawnAt: 0,
-      slide: null,
-      nextAttackAt: 0,
-      telegraph: null,
-      flashUntil: 0,
-      hp: MINION_HP,
-      stunUntil: 0,
-      comboLock: 0,
-    })),
+    minions: MINION_SPAWNS.slice(0, MINION_COUNT).map((spot, index) => makeMinion(index + 1, spot.x, spot.z)),
     rubbleClock: 0,
     boss: {
       x: BOSS_SPAWN_X,
@@ -224,12 +259,35 @@ export function createMatch(): SimState {
     },
     casts: [],
     combos: 0,
+    rifts: buildRifts(layout, clock),
+    clock,
+    layout,
+    victory: null,
   };
 }
 
-export function addActor(state: SimState, actor: Actor): SimState {
+export function restartMatch(state: SimState): SimState {
+  const fresh = createMatch({ clock: state.clock, layout: state.layout });
+  fresh.actors = state.actors.map((actor) => ({
+    ...actor,
+    hp: actor.maxHp,
+    pureStay: 0,
+    cd: emptyCooldowns(),
+  }));
+  return fresh;
+}
+
+export function addActor(
+  state: SimState,
+  actor: Omit<Actor, "hp" | "maxHp" | "pureStay"> & Partial<Pick<Actor, "hp" | "maxHp" | "pureStay">>,
+): SimState {
   const next = cloneState(state);
-  next.actors.push({ ...actor });
+  next.actors.push({
+    hp: PLAYER_MAX_HP,
+    maxHp: PLAYER_MAX_HP,
+    pureStay: 0,
+    ...actor,
+  });
   return next;
 }
 
@@ -292,6 +350,8 @@ export function simulateTick(state: SimState, commands: TickCommand[]): TickResu
   }
 
   impact = stronger(impact, resolveCasts(next, fx));
+  impact = stronger(impact, stepRifts(next, fx));
+  regenOnPure(next);
 
   const burn = standingBurn(next);
   if (burn && tick % burn.period === 0) {
@@ -566,7 +626,8 @@ function castBuilder(state: SimState, targets: number[], caster: Actor, fx: FxEv
     }
     const center = cellCenter(first);
     fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: first, kind: "builder" });
-    return thick ? IMPACT.heavy : IMPACT.none;
+    const sealed = considerSeal(state, first, thick, fx);
+    return stronger(thick ? IMPACT.heavy : IMPACT.none, sealed);
   }
   if (state.cells[first]?.t !== "ground") return IMPACT.none;
   const raised: number[] = [];
@@ -696,6 +757,143 @@ function coolMagma(state: SimState): void {
   }
 }
 
+export function pureCells(state: SimState): number[] {
+  return cellsWithin(
+    state.rifts.filter((rift) => rift.phase === "sealed").flatMap((rift) => rift.cells),
+    PURE_RADIUS,
+  );
+}
+
+export function warnCells(state: SimState): number[] {
+  return cellsWithin(
+    state.rifts.filter((rift) => rift.phase === "warning").flatMap((rift) => rift.cells),
+    MUD_RADIUS,
+  );
+}
+
+export function riftViews(state: SimState): RiftView[] {
+  return state.rifts.map(riftView);
+}
+
+function pureIndex(state: SimState): Set<number> {
+  return new Set(pureCells(state));
+}
+
+function makeMinion(id: number, x: number, z: number): Minion {
+  return {
+    id,
+    x,
+    z,
+    yaw: 0,
+    alive: true,
+    respawnAt: 0,
+    slide: null,
+    nextAttackAt: 0,
+    telegraph: null,
+    flashUntil: 0,
+    hp: MINION_HP,
+    stunUntil: 0,
+    comboLock: 0,
+    ashUntil: 0,
+  };
+}
+
+function stepRifts(state: SimState, fx: FxEvent[]): Impact {
+  if (state.victory) return IMPACT.none;
+  let room = state.minions.length;
+  for (const rift of state.rifts) {
+    if (rift.phase === "sealed") continue;
+    if (rift.phase === "open" && state.tick >= rift.nextMudAt - state.clock.warnTicks) rift.phase = "warning";
+    if (rift.phase === "warning" && state.tick >= rift.nextMudAt) {
+      spewMud(state, rift, fx);
+      rift.phase = "open";
+      rift.nextMudAt += state.clock.mudTicks;
+    }
+    if (state.tick < rift.nextSpawnAt) continue;
+    rift.nextSpawnAt += state.clock.spawnTicks;
+    if (room >= ENEMY_CAP) continue;
+    if (spawnFromRift(state, rift)) room += 1;
+  }
+  return IMPACT.none;
+}
+
+function spewMud(state: SimState, rift: Rift, fx: FxEvent[]): void {
+  for (const index of cellsWithin(rift.cells, MUD_RADIUS)) {
+    const cell = state.cells[index];
+    if (cell?.t !== "wall" && cell?.t !== "rubble" && cell?.t !== "magma" && cell?.t !== "shell") continue;
+    state.cells[index] = { t: "ground", fire: null, rubbleUntil: 0 };
+  }
+  const origin = rift.cells[0];
+  if (origin === undefined) return;
+  const spot = cellCenter(origin);
+  fx.push({ x: spot.x, z: spot.z, amount: 0, heavy: false, cell: origin, kind: "mud" });
+}
+
+function spawnFromRift(state: SimState, rift: Rift): boolean {
+  const pure = pureIndex(state);
+  const open = spawnCandidates(rift.cells).filter((index) => !pure.has(index));
+  open.sort((left, right) => Number(rift.cells.includes(right)) - Number(rift.cells.includes(left)));
+  let pick: number | null = null;
+  for (const index of open) {
+    const spot = cellCenter(index);
+    const busy = state.minions.some((minion) => minion.alive && Math.hypot(minion.x - spot.x, minion.z - spot.z) < 0.35);
+    if (!busy) {
+      pick = index;
+      break;
+    }
+    if (pick === null) pick = index;
+  }
+  if (pick === null) return false;
+  const spot = cellCenter(pick);
+  const id = state.minions.reduce((max, minion) => Math.max(max, minion.id), 0) + 1;
+  state.minions.push(makeMinion(id, spot.x, spot.z));
+  return true;
+}
+
+function considerSeal(state: SimState, cell: number, thick: boolean, fx: FxEvent[]): Impact {
+  let impact: Impact = IMPACT.none;
+  const spot = cellCenter(cell);
+  for (const rift of state.rifts) {
+    if (rift.phase === "sealed" || !touchesRift(rift.cells, cell)) continue;
+    if (rift.size === "large" && !thick) {
+      fx.push({ x: spot.x, z: spot.z, amount: 0, heavy: false, cell, kind: "soft" });
+      impact = stronger(impact, IMPACT.light);
+      continue;
+    }
+    rift.phase = "sealed";
+    fx.push({ x: spot.x, z: spot.z, amount: 0, heavy: true, cell, kind: "seal" });
+    impact = stronger(impact, IMPACT.heavy);
+  }
+  if (state.rifts.length > 0 && state.rifts.every((rift) => rift.phase === "sealed") && !state.victory) beginVictory(state, fx);
+  return impact;
+}
+
+function beginVictory(state: SimState, fx: FxEvent[]): void {
+  state.victory = { tick: state.tick, seconds: secondsAt(state.tick) };
+  for (const minion of state.minions) {
+    if (!minion.alive) continue;
+    minion.ashUntil = state.tick + ASH_TICKS;
+    minion.slide = null;
+    minion.telegraph = null;
+    fx.push({ x: minion.x, z: minion.z, amount: 0, heavy: false, cell: null, kind: "ash" });
+  }
+  fx.push({ x: 0, z: 0, amount: 0, heavy: true, cell: null, kind: "victory" });
+}
+
+function regenOnPure(state: SimState): void {
+  const pure = pureIndex(state);
+  for (const actor of state.actors) {
+    const index = cellIndexAt(actor.x, actor.z);
+    if (index === null || !pure.has(index)) {
+      actor.pureStay = 0;
+      continue;
+    }
+    actor.pureStay += 1;
+    if (actor.pureStay % TICK_RATE !== 0) continue;
+    actor.hp = Math.min(actor.maxHp, actor.hp + actor.maxHp * 0.02);
+  }
+}
+
 function recoverCells(state: SimState): void {
   for (let index = 0; index < state.cells.length; index += 1) {
     const cell = state.cells[index];
@@ -759,6 +957,10 @@ function pushMinionsFromWalls(state: SimState, push: { di: number; dk: number },
 }
 
 function stepMinions(state: SimState, fx: FxEvent[]): Impact {
+  if (state.victory) {
+    state.minions = state.minions.filter((minion) => minion.alive && minion.ashUntil > state.tick);
+    return IMPACT.none;
+  }
   const target = nearestActor(state);
   let impact: Impact = IMPACT.none;
   for (const minion of state.minions) {
@@ -867,6 +1069,7 @@ function strike(state: SimState, mark: Telegraph, amount: number, heavy: boolean
   let hit = false;
   for (const actor of state.actors) {
     if (!circleHits(actor.x, actor.z, mark.x, mark.z, mark.radius)) continue;
+    actor.hp = Math.max(0, actor.hp - amount);
     fx.push({ x: actor.x, z: actor.z, amount, heavy, cell: null, kind: "strike" });
     hit = true;
   }
@@ -875,6 +1078,10 @@ function strike(state: SimState, mark: Telegraph, amount: number, heavy: boolean
 
 function reviveMinion(state: SimState, minion: Minion): void {
   const spot = edgeSpawn(state, minion.id);
+  if (!spot) {
+    minion.respawnAt = state.tick + TICK_RATE;
+    return;
+  }
   minion.x = spot.x;
   minion.z = spot.z;
   minion.yaw = 0;
@@ -886,12 +1093,16 @@ function reviveMinion(state: SimState, minion: Minion): void {
   minion.hp = MINION_HP;
   minion.stunUntil = 0;
   minion.comboLock = 0;
+  minion.ashUntil = 0;
 }
 
-function edgeSpawn(state: SimState, selfId: number): { x: number; z: number } {
-  let best = MINION_SPAWNS[0] ?? { x: 0.5, z: 7.5 };
+function edgeSpawn(state: SimState, selfId: number): { x: number; z: number } | null {
+  const pure = pureIndex(state);
+  let best: { x: number; z: number } | null = null;
   let bestScore = -1;
   for (const spot of MINION_SPAWNS) {
+    const index = cellIndexAt(spot.x, spot.z);
+    if (index === null || pure.has(index)) continue;
     const occupied = state.minions.some(
       (other) => other.id !== selfId && other.alive && Math.hypot(other.x - spot.x, other.z - spot.z) < 0.8,
     );
@@ -916,6 +1127,7 @@ function killMinion(state: SimState, minion: Minion): void {
 }
 
 function resolveBossPit(state: SimState, fx: FxEvent[]): boolean {
+  if (state.victory) return false;
   const boss = state.boss;
   if (!boss.alive || !centerIsPit(state, boss.x, boss.z)) return false;
   if (!hurtBoss(boss, BOSS_PIT_DAMAGE, state.tick)) return false;
@@ -974,6 +1186,7 @@ function minionProbe(state: SimState): (x: number, z: number) => boolean {
 }
 
 function stepBoss(state: SimState, fx: FxEvent[]): Impact {
+  if (state.victory) return IMPACT.none;
   const boss = state.boss;
   let impact: Impact = IMPACT.none;
   if (!boss.alive) {

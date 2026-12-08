@@ -533,11 +533,11 @@ async function bip(send, sessionId) {
   return evaluate(send, sessionId, `window.__bip`);
 }
 
-async function moveTo(send, sessionId, x, z) {
+async function moveTo(send, sessionId, x, z, tolerance = 0.3) {
   const started = Date.now();
   let last = null;
   let still = 0;
-  while (Date.now() - started < 14000) {
+  while (Date.now() - started < 20000) {
     const view = await bip(send, sessionId);
     const me = view?.players?.find((player) => player.local);
     if (!me) {
@@ -546,7 +546,7 @@ async function moveTo(send, sessionId, x, z) {
     }
     const dx = x - me.x;
     const dz = z - me.z;
-    if (Math.hypot(dx, dz) < 0.3) {
+    if (Math.hypot(dx, dz) < tolerance) {
       await evaluate(send, sessionId, `window.__bipMove(0,0)`);
       return me;
     }
@@ -554,9 +554,16 @@ async function moveTo(send, sessionId, x, z) {
     else still = 0;
     last = me;
     const len = Math.hypot(dx, dz) || 1;
-    const side = still > 5 ? (still % 10 < 5 ? 1 : -1) : 0;
-    const mx = dx / len - (dz / len) * side;
-    const mz = dz / len + (dx / len) * side;
+    let mx = dx / len;
+    let mz = dz / len;
+    if (still > 4) {
+      const inward = me.x + me.z * 0.2;
+      const turn = still % 10 < 5 ? 1 : -1;
+      const prefer = inward < 0 ? 1 : -1;
+      const side = still % 20 < 10 ? prefer : turn;
+      mx += -(dz / len) * side;
+      mz += (dx / len) * side;
+    }
     const mag = Math.hypot(mx, mz) || 1;
     await evaluate(send, sessionId, `window.__bipMove(${mx / mag}, ${mz / mag})`);
     await sleep(70);
@@ -834,11 +841,169 @@ async function cycle() {
   });
 }
 
+async function waitLong(read, ms, label) {
+  const started = Date.now();
+  while (Date.now() - started < ms) {
+    const value = await read();
+    if (value) return value;
+    await sleep(200);
+  }
+  throw new Error(label);
+}
+
+function gridCenter(index) {
+  const i = index % 16;
+  const k = Math.floor(index / 16);
+  return { x: -8 + i + 0.5, z: -8 + k + 0.5 };
+}
+
+function besideIndex(index) {
+  const i = index % 16;
+  const k = Math.floor(index / 16);
+  const ni = i >= 8 ? i - 1 : i + 1;
+  return ni + k * 16;
+}
+
+function standPoint(x, z) {
+  if (z > 4) return { x, z: Math.min(5.2, z - 2.4) };
+  if (z < -4) return { x, z: Math.max(-5.2, z + 2.4) };
+  return { x: x - 1.6, z };
+}
+
+async function craftObsidian(send, sessionId, x, z, thick) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    await sleep(attempt === 0 ? 200 : 900);
+    const stand = standPoint(x, z);
+    await moveTo(send, sessionId, stand.x, stand.z, 0.9);
+    await evaluate(send, sessionId, `window.__bipRole("builder")`);
+    await sleep(250);
+    await castAt(send, sessionId, x, z);
+    await sleep(500);
+    await evaluate(send, sessionId, `window.__bipRole("shatter")`);
+    await sleep(250);
+    await castAt(send, sessionId, x, z);
+    await sleep(500);
+    await evaluate(send, sessionId, `window.__bipRole("ember")`);
+    await sleep(250);
+    await castAt(send, sessionId, x, z);
+    await sleep(thick ? 200 : 500);
+    await evaluate(send, sessionId, `window.__bipRole("builder")`);
+    await sleep(thick ? 120 : 300);
+    if (!thick) await sleep(1500);
+    await castAt(send, sessionId, x, z);
+    await sleep(700);
+    const view = await bip(send, sessionId);
+    const tile = cellTile(view.tiles, x, z);
+    if (thick ? tile === 17 : tile === 16) return view;
+  }
+  const view = await bip(send, sessionId);
+  throw new Error(`craft failed ${JSON.stringify({ x, z, thick, tile: cellTile(view?.tiles, x, z), seen: view?.seen })}`);
+}
+
+async function rifts() {
+  const dir = path.join(EVIDENCE, "rifts");
+  await mkdir(dir, { recursive: true });
+  await mkdir(ARTIFACTS, { recursive: true });
+  const room = "RIFT02";
+  await withChrome(async (send) => {
+    const page = await openPage(send, `http://127.0.0.1:5173/?room=${room}&role=builder&drive=1`);
+    await waitFor(async () => {
+      const hudState = await hud(send, page);
+      return hudState.room.includes(room) && hudState.count === "1/4" ? hudState : null;
+    });
+    await sleep(500);
+    const frames = [];
+    await record(send, page, frames);
+    const opening = await bip(send, page);
+    const small = opening.rifts.find((rift) => rift.size === "small");
+    const other = opening.rifts.find((rift) => rift.size === "small" && rift.id !== small?.id);
+    const large = opening.rifts.find((rift) => rift.size === "large");
+    if (!small || !other || !large) throw new Error(`rift layout ${JSON.stringify(opening.rifts)}`);
+    const smallSpot = gridCenter(besideIndex(small.cells[0]));
+    const otherSpot = gridCenter(besideIndex(other.cells[0]));
+    const largeAnchor = large.cells[0];
+    const largeI = largeAnchor % 16;
+    const largeK = Math.floor(largeAnchor / 16);
+    const softSpot = gridCenter(largeI + 2 + largeK * 16);
+    const thickSpot = gridCenter(largeI + 1 + (largeK + 2) * 16);
+    const smallStand = standPoint(smallSpot.x, smallSpot.z);
+    await moveTo(send, page, smallStand.x, smallStand.z);
+    await castAt(send, page, smallSpot.x, smallSpot.z);
+    await waitLong(async () => {
+      const view = await bip(send, page);
+      const near = view.minions.some((minion) => Math.hypot(minion.x - smallSpot.x, minion.z - smallSpot.z) < 2.4);
+      return near ? view : null;
+    }, 12000, "rift did not spawn");
+    await screenshot(send, page, path.join(dir, "spawn.png"));
+    await waitLong(async () => {
+      const view = await bip(send, page);
+      return view.rifts.some((rift) => rift.warning) ? view : null;
+    }, 20000, "mud warning did not start");
+    await screenshot(send, page, path.join(dir, "warn.png"));
+    await waitLong(async () => {
+      const view = await bip(send, page);
+      return cellTile(view.tiles, smallSpot.x, smallSpot.z) !== 2 ? view : null;
+    }, 8000, "mud did not clear the wall");
+    await screenshot(send, page, path.join(dir, "mud.png"));
+    await craftObsidian(send, page, smallSpot.x, smallSpot.z, false);
+    const sealedSmall = await bip(send, page);
+    if (!sealedSmall.rifts.find((rift) => rift.id === small.id)?.sealed) throw new Error("small rift stayed open");
+    await screenshot(send, page, path.join(dir, "seal-small.png"));
+    const largeStand = standPoint(softSpot.x, softSpot.z);
+    await moveTo(send, page, largeStand.x, largeStand.z);
+    await craftObsidian(send, page, softSpot.x, softSpot.z, false);
+    await waitLong(async () => ((await seen(send, page)).includes("soft") ? true : null), 2000, "missing soft feedback");
+    const toast = await evaluate(send, page, `document.querySelector("#toast")?.textContent ?? ""`);
+    if (toast !== "不夠硬") throw new Error(`toast ${toast}`);
+    const stillOpen = await bip(send, page);
+    if (stillOpen.rifts.find((rift) => rift.id === large.id)?.sealed) throw new Error("ordinary obsidian sealed the large rift");
+    await screenshot(send, page, path.join(dir, "soft.png"));
+    await craftObsidian(send, page, thickSpot.x, thickSpot.z, true);
+    const sealedLarge = await bip(send, page);
+    if (!sealedLarge.rifts.find((rift) => rift.id === large.id)?.sealed) throw new Error("joined obsidian did not seal the large rift");
+    await screenshot(send, page, path.join(dir, "seal-large.png"));
+    const otherStand = standPoint(otherSpot.x, otherSpot.z);
+    await moveTo(send, page, otherStand.x, otherStand.z);
+    await craftObsidian(send, page, otherSpot.x, otherSpot.z, false);
+    await waitLong(async () => {
+      const view = await bip(send, page);
+      return view.victory ? view : null;
+    }, 8000, "victory did not start");
+    await sleep(700);
+    const done = await bip(send, page);
+    if (!done.seen.includes("ash") && !done.seen.includes("victory")) throw new Error(`clear missing ${JSON.stringify(done.seen)}`);
+    const riftText = await evaluate(send, page, `document.querySelector("#rift-label")?.textContent ?? ""`);
+    if (riftText !== "裂口 3/3") throw new Error(`hud ${riftText}`);
+    await screenshot(send, page, path.join(dir, "victory.png"));
+    await evaluate(send, page, `document.querySelector("#restart")?.click()`);
+    await waitLong(async () => {
+      const text = await evaluate(send, page, `document.querySelector("#rift-label")?.textContent ?? ""`);
+      return text === "裂口 0/3" ? text : null;
+    }, 4000, "restart did not reopen the rifts");
+    const mp4 = await finishRecording(send, page, frames, dir, "rifts-phone.mp4");
+    for (const name of ["spawn.png", "warn.png", "mud.png", "seal-small.png", "soft.png", "seal-large.png", "victory.png"]) {
+      await copyFile(path.join(dir, name), path.join(ARTIFACTS, `rift-${name}`));
+    }
+    await copyFile(mp4, path.join(ARTIFACTS, "rifts-phone.mp4"));
+    const report = {
+      riftText,
+      toast,
+      frames: frames.length,
+      seen: done.seen,
+      victory: done.victory,
+      pure: done.pure?.length ?? 0,
+      hud: await hud(send, page),
+    };
+    await writeFile(path.join(dir, "hud.json"), `${JSON.stringify(report, null, 2)}\n`);
+    console.log(JSON.stringify(report));
+  });
+}
+
 const command = process.argv[2];
-const commands = { doctor, "two-players": twoPlayers, move: moveStick, skill: skillButton, play, fps, combos, cycle };
+const commands = { doctor, "two-players": twoPlayers, move: moveStick, skill: skillButton, play, fps, combos, cycle, rifts };
 const run = commands[command];
 if (!run) {
-  console.error("usage: drive.mjs doctor|two-players|move|skill|play|fps|combos|cycle");
+  console.error("usage: drive.mjs doctor|two-players|move|skill|play|fps|combos|cycle|rifts");
   process.exit(2);
 }
 run().catch((error) => {

@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx watch src/main.ts",
     "start": "tsx src/main.ts",
-    "test": "tsx --test test/two-clients.test.ts test/terrain.test.ts test/aim.test.ts test/combo.test.ts test/cycle.test.ts",
+    "test": "tsx --test test/two-clients.test.ts test/terrain.test.ts test/aim.test.ts test/combo.test.ts test/cycle.test.ts test/rift.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

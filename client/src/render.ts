@@ -28,11 +28,11 @@ import {
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import {
   COMBO_LABEL,
+  ENEMY_CAP,
   GRID_ORIGIN,
   GRID_SIZE,
   HITSTOP_MS,
   MAX_PLAYERS,
-  MINION_COUNT,
   MINION_SPEED,
   SHAKE,
   TICK_DT,
@@ -85,6 +85,11 @@ const BURSTS: Record<FxKind, Burst> = {
   lava: "spark",
   funnel: "debris",
   handoff: "ink",
+  soft: "dust",
+  seal: "ink",
+  mud: "debris",
+  ash: "dust",
+  victory: "ink",
 };
 const CAST_TINT: Record<Role, number> = { shatter: OCHRE, ember: FIRE, builder: VEST };
 /** A knocked minion moves several walk steps per tick. Two snapshots in one frame stay under this. */
@@ -124,6 +129,7 @@ export function createWorld(canvas: HTMLCanvasElement): {
 
   buildScenery(scene);
   const terrain = createTerrain(scene);
+  const veil = createVeil(scene);
   const marks = createCellMarks(scene);
   const boss = createBoss();
   boss.group.visible = false;
@@ -131,7 +137,7 @@ export function createWorld(canvas: HTMLCanvasElement): {
   const particles = createParticles(scene);
   const minions = createMinions(scene, particles.puff);
   const telegraph = createTelegraph(scene);
-  const minionDiscs = Array.from({ length: MINION_COUNT }, () => createTelegraph(scene));
+  const minionDiscs = Array.from({ length: ENEMY_CAP }, () => createTelegraph(scene));
   const avatars = createAvatars(scene);
   const floaters = createFloaters();
   const flashes = new Map<number, number>();
@@ -182,7 +188,8 @@ export function createWorld(canvas: HTMLCanvasElement): {
           shakeUntil = now + SHAKE_MS;
         }
       }
-      terrain.sync(view.tiles, flashes, now);
+      terrain.sync(view.tiles, flashes, now, view.pure, view.warn);
+      veil.sync(view.rifts, view.tiles, view.pure, now);
       marks.sync(view.casts, preview, now);
       telegraph.sync(view.boss?.alive ? view.boss.windup : null);
       for (let i = 0; i < minionDiscs.length; i += 1) minionDiscs[i]?.sync(view.minions[i]?.windup ?? null);
@@ -299,7 +306,13 @@ function syncAvatars(avatars: Avatar[], players: RenderFrame["players"]): void {
 }
 
 function createTerrain(scene: Scene): {
-  sync: (tiles: RenderFrame["tiles"], flashes: Map<number, number>, now: number) => void;
+  sync: (
+    tiles: RenderFrame["tiles"],
+    flashes: Map<number, number>,
+    now: number,
+    pure: readonly number[],
+    warn: readonly number[],
+  ) => void;
 } {
   const flat = lambert(0xffffff);
   const cap = batch(new BoxGeometry(0.94, 0.1, 0.94), flat);
@@ -319,7 +332,9 @@ function createTerrain(scene: Scene): {
   const tint = new Color();
 
   return {
-    sync(tiles, flashes, now) {
+    sync(tiles, flashes, now, pure, warn) {
+      const pureSet = new Set(pure);
+      const warnSet = new Set(warn);
       let capN = 0;
       let wallN = 0;
       let plankN = 0;
@@ -346,7 +361,8 @@ function createTerrain(scene: Scene): {
         const warn = tile === 6 || tile === 7 || tile === 8 || tile === 11;
         if (tile === 0 || tile === 4 || tile === 9 || rubbleTile || shellTile) {
           const ground = shellTile ? 0x4e565c : lit ? 0xf6f1e8 : 0xe4d5c0;
-          stamp(cap, capN, place.x, 0.08, place.z, ground, 1, dummy, tint);
+          const tinted = warnSet.has(n) ? pulseHex(ground, 0x9a3412, now, n) : pureSet.has(n) ? mixHex(ground, 0xc5d7b2, 0.42) : ground;
+          stamp(cap, capN, place.x, 0.08, place.z, tinted, 1, dummy, tint);
           capN += 1;
         }
         if (rubbleTile) {
@@ -362,7 +378,8 @@ function createTerrain(scene: Scene): {
           thickN += 1;
         }
         if (tile === 2) {
-          stamp(wall, wallN, place.x, 0.58, place.z, lit ? WALL_LIT : WALL, 1, dummy, tint);
+          const wallColor = lit ? WALL_LIT : WALL;
+          stamp(wall, wallN, place.x, 0.58, place.z, warnSet.has(n) ? pulseHex(wallColor, 0x9a3412, now, n) : wallColor, 1, dummy, tint);
           wallN += 1;
         }
         if (plankTile) {
@@ -387,7 +404,8 @@ function createTerrain(scene: Scene): {
           fireN += 1;
         }
         if (lavaTile) {
-          stamp(lavaPool, lavaN, place.x, plankTile ? 0.26 : 0.14, place.z, LAVA_POOL, 1, dummy, tint);
+          const pool = warnSet.has(n) ? pulseHex(LAVA_POOL, 0x9a3412, now, n) : LAVA_POOL;
+          stamp(lavaPool, lavaN, place.x, plankTile ? 0.26 : 0.14, place.z, pool, 1, dummy, tint);
           lavaN += 1;
         }
       }
@@ -403,6 +421,90 @@ function createTerrain(scene: Scene): {
       commit(rubble, rubbleN);
       commit(obsidian, obsidianN);
       commit(obsidianThick, thickN);
+    },
+  };
+}
+
+function mixHex(from: number, to: number, amount: number): number {
+  const ar = (from >> 16) & 255;
+  const ag = (from >> 8) & 255;
+  const ab = from & 255;
+  const br = (to >> 16) & 255;
+  const bg = (to >> 8) & 255;
+  const bb = to & 255;
+  const r = Math.round(ar + (br - ar) * amount);
+  const g = Math.round(ag + (bg - ag) * amount);
+  const b = Math.round(ab + (bb - ab) * amount);
+  return (r << 16) | (g << 8) | b;
+}
+
+function pulseHex(from: number, to: number, now: number, salt: number): number {
+  const wave = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(now * 0.02 + salt));
+  return mixHex(from, to, wave);
+}
+
+function createVeil(scene: Scene): {
+  sync: (rifts: RenderFrame["rifts"], tiles: RenderFrame["tiles"], pure: readonly number[], now: number) => void;
+} {
+  const flat = lambert(0xffffff);
+  const crack = batch(new BoxGeometry(0.28, 0.08, 0.72), flat);
+  const glow = batch(new ConeGeometry(0.16, 0.55, 7), basic(0xffffff));
+  const ring = new InstancedMesh(
+    new RingGeometry(0.34, 0.46, 16),
+    new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false }),
+    CELL_COUNT,
+  );
+  ring.geometry.rotateX(-Math.PI / 2);
+  ring.frustumCulled = false;
+  ring.count = 0;
+  scene.add(crack, glow, ring);
+  const dummy = new Object3D();
+  const tint = new Color();
+  return {
+    sync(rifts, tiles, pure, now) {
+      let crackN = 0;
+      let glowN = 0;
+      let ringN = 0;
+      const pulse = 0.75 + 0.25 * Math.sin(now * 0.008);
+      for (const rift of rifts) {
+        for (const index of rift.cells) {
+          const tile = tiles[index];
+          if (tile === 16 || tile === 17) continue;
+          const place = cellCenter(index);
+          const yaw = rift.size === "large" ? 0.4 : 0.9;
+          dummy.position.set(place.x, 0.16, place.z);
+          dummy.rotation.set(0, yaw, 0);
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          crack.setMatrixAt(crackN, dummy.matrix);
+          crack.setColorAt(crackN, tint.setHex(rift.sealed ? 0x3f3a36 : 0x2a1020));
+          crackN += 1;
+          if (rift.sealed) continue;
+          dummy.position.set(place.x, 0.42, place.z);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(pulse, pulse, pulse);
+          dummy.updateMatrix();
+          glow.setMatrixAt(glowN, dummy.matrix);
+          glow.setColorAt(glowN, tint.setHex(rift.warning ? 0xc2410c : 0x7c3aed));
+          glowN += 1;
+        }
+      }
+      for (const index of pure) {
+        const place = cellCenter(index);
+        dummy.position.set(place.x, 0.2, place.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        ring.setMatrixAt(ringN, dummy.matrix);
+        ring.setColorAt(ringN, tint.setHex(0x86efac));
+        ringN += 1;
+      }
+      commit(crack, crackN);
+      commit(glow, glowN);
+      ring.count = ringN;
+      ring.visible = ringN > 0;
+      ring.instanceMatrix.needsUpdate = true;
+      if (ring.instanceColor) ring.instanceColor.needsUpdate = true;
     },
   };
 }
@@ -448,39 +550,37 @@ function createMinions(
     if (!(child instanceof Mesh)) return [];
     const source = child.material;
     const tint = source instanceof MeshLambertMaterial ? source.color.clone() : new Color(0xffffff);
-    const mesh = new InstancedMesh(child.geometry, lambert(0xffffff), MINION_COUNT);
+    const mesh = new InstancedMesh(child.geometry, lambert(0xffffff), ENEMY_CAP);
     mesh.frustumCulled = false;
     mesh.count = 0;
     scene.add(mesh);
     return [{ mesh, tint }];
   });
   const white = new Color(0xffffff);
-  const lastX = new Float32Array(MINION_COUNT + 1);
-  const lastZ = new Float32Array(MINION_COUNT + 1);
-  const seen = new Uint8Array(MINION_COUNT + 1);
+  const ash = new Color(0xb8b2aa);
+  const last = new Map<number, { x: number; z: number }>();
   const dummy = new Object3D();
   return {
     sync(minions) {
-      const count = Math.min(minions.length, MINION_COUNT);
+      const count = Math.min(minions.length, ENEMY_CAP);
       for (let index = 0; index < count; index += 1) {
         const minion = minions[index];
-        if (!minion || minion.id < 0 || minion.id > MINION_COUNT) continue;
-        const jump = Math.hypot(minion.x - lastX[minion.id], minion.z - lastZ[minion.id]);
-        if (seen[minion.id] && jump > DUST_JUMP && jump < 2) puff(minion.x, minion.z);
-        seen[minion.id] = 1;
-        lastX[minion.id] = minion.x;
-        lastZ[minion.id] = minion.z;
+        if (!minion) continue;
+        const prev = last.get(minion.id);
+        const jump = prev ? Math.hypot(minion.x - prev.x, minion.z - prev.z) : 0;
+        if (prev && jump > DUST_JUMP && jump < 2) puff(minion.x, minion.z);
+        last.set(minion.id, { x: minion.x, z: minion.z });
       }
       for (const { mesh, tint } of batches) {
         for (let index = 0; index < count; index += 1) {
           const minion = minions[index];
           if (!minion) continue;
-          dummy.position.set(minion.x, FLOOR_Y, minion.z);
+          dummy.position.set(minion.x, minion.ash ? 0.08 : FLOOR_Y, minion.z);
           dummy.rotation.set(0, minion.yaw, 0);
-          dummy.scale.set(1, 1, 1);
+          dummy.scale.set(minion.ash ? 0.7 : 1, minion.ash ? 0.35 : 1, minion.ash ? 0.7 : 1);
           dummy.updateMatrix();
           mesh.setMatrixAt(index, dummy.matrix);
-          mesh.setColorAt(index, minion.flash ? white : tint);
+          mesh.setColorAt(index, minion.ash ? ash : minion.flash ? white : tint);
         }
         mesh.count = count;
         mesh.visible = count > 0;
@@ -657,7 +757,24 @@ function noteFx(
   for (const event of view.fx) {
     if (event.cell !== null) flashes.set(event.cell, now + 120);
     const combo = event.kind === "slam" || event.kind === "lava" || event.kind === "funnel" ? COMBO_LABEL[event.kind] : undefined;
-    const label = event.kind === "handoff" ? "接工" : combo === undefined ? undefined : event.amount > 0 ? `${combo} ${event.amount}` : combo;
+    const label =
+      event.kind === "handoff"
+        ? "接工"
+        : event.kind === "soft"
+          ? "不夠硬"
+          : event.kind === "seal"
+            ? "封口"
+            : event.kind === "mud"
+              ? "濁泥"
+              : event.kind === "ash"
+                ? "化灰"
+                : event.kind === "victory"
+                  ? "過關"
+                  : combo === undefined
+                    ? undefined
+                    : event.amount > 0
+                      ? `${combo} ${event.amount}`
+                      : combo;
     floaters.push(event.x, event.z, event.amount, event.heavy, now, label);
     if (event.kind === "handoff") stop = Math.max(stop, HITSTOP_MS.handoff);
     if (event.kind) burst(BURSTS[event.kind], event.x, event.kind === "handoff" ? 1.5 : event.amount > 0 ? 1 : 0.3, event.z);
