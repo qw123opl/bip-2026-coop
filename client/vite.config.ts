@@ -2,7 +2,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const clientRoot = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(clientRoot, "..");
 const gamePort = process.env.PORT ?? "8787";
 const configuredHosts = (process.env.BIP_ALLOWED_HOSTS ?? "")
   .split(",")
@@ -35,6 +36,12 @@ export default defineConfig({
   build: {
     target: "es2022",
     sourcemap: false,
-    chunkSizeWarningLimit: 600,
+    chunkSizeWarningLimit: 900,
+    rollupOptions: {
+      input: {
+        main: path.resolve(clientRoot, "index.html"),
+        bench: path.resolve(clientRoot, "bench.html"),
+      },
+    },
   },
 });

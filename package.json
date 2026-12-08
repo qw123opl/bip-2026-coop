@@ -13,7 +13,7 @@
   },
   "scripts": {
     "dev": "HOST=127.0.0.1 PORT=8787 concurrently -k -n server,client -c cyan,magenta \"npm run dev -w @bip/server\" \"npm run dev -w @bip/client\"",
-    "test": "npm run test -w @bip/server",
+    "test": "npm run test -w @bip/server && npm run test -w @bip/client",
     "typecheck": "npm run typecheck -w @bip/shared && npm run typecheck -w @bip/server && npm run typecheck -w @bip/client",
     "build": "npm run build -w @bip/client"
   },

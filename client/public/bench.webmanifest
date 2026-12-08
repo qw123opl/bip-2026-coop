@@ -1,0 +1,9 @@
+{
+  "name": "角色壓測",
+  "short_name": "壓測",
+  "start_url": "/bench.html",
+  "display": "standalone",
+  "background_color": "#b7d4f0",
+  "theme_color": "#b7d4f0",
+  "icons": [{ "src": "/bench-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

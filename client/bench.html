@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#b7d4f0" />
+    <title>角色壓測</title>
+    <link rel="icon" href="/bench-icon.svg" />
+    <link rel="manifest" href="/bench.webmanifest" />
+    <link rel="stylesheet" href="/src/bench/bench.css" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="view"></canvas>
+      <p id="turn-hint">請轉成橫向</p>
+      <div id="stick" aria-hidden="true"><div id="stick-knob"></div></div>
+      <div id="skills" aria-hidden="true">
+        <button class="skill" type="button" tabindex="-1">一般</button>
+        <button class="skill" type="button" tabindex="-1">技能</button>
+        <button class="skill" type="button" tabindex="-1">技能</button>
+        <button class="skill" type="button" tabindex="-1">大招</button>
+      </div>
+      <div id="panel">
+        <div id="sticky">
+          <p id="progress">矩陣 待命</p>
+          <p id="live-fps">即時 FPS --</p>
+          <p id="pixel-height">角色像素高度 0</p>
+          <p id="census">玩家 0 · 小怪 0 · 頭目 0</p>
+          <p id="overlap">角色與按鈕：不重疊</p>
+          <p id="chrome-stats"></p>
+        </div>
+        <div class="row">
+          <span>面數</span>
+          <button type="button" data-tri="4000">4k</button>
+          <button type="button" data-tri="8000">8k</button>
+          <button type="button" data-tri="15000">15k</button>
+        </div>
+        <div class="row">
+          <span>貼圖</span>
+          <button type="button" data-tex="512">512</button>
+          <button type="button" data-tex="1024">1024</button>
+        </div>
+        <div class="row">
+          <span>材質</span>
+          <button type="button" data-mat="lambert">Lambert</button>
+          <button type="button" data-mat="standard">Standard</button>
+        </div>
+        <div class="row">
+          <span>鏡頭</span>
+          <button type="button" data-cam="portrait">現行直向</button>
+          <button type="button" data-cam="landscape">現行橫向</button>
+          <button type="button" data-cam="closeB">拉近橫向 B</button>
+          <button type="button" data-cam="closeC">拉近橫向 C</button>
+          <button type="button" data-cam="closeD">拉近直向 D</button>
+        </div>
+        <div class="row">
+          <button id="run-matrix" type="button">跑完整矩陣</button>
+          <button id="copy-results" type="button" disabled>複製結果</button>
+          <button id="go-fullscreen" type="button">全螢幕</button>
+          <span id="copy-state"></span>
+          <span id="wake">常亮：尚未</span>
+        </div>
+        <p id="device"></p>
+        <table id="matrix">
+          <thead>
+            <tr>
+              <th>面數</th>
+              <th>貼圖</th>
+              <th>材質</th>
+              <th>鏡頭</th>
+              <th>平均 FPS</th>
+              <th>1% low</th>
+              <th>平均幀時間</th>
+              <th>角色像素高度</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+        <pre id="result-md"></pre>
+      </div>
+    </div>
+    <script type="module" src="/src/bench/main.ts"></script>
+  </body>
+</html>
