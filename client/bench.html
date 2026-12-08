@@ -23,46 +23,35 @@
         <button class="skill" type="button" tabindex="-1">技能</button>
         <button class="skill" type="button" tabindex="-1">大招</button>
       </div>
-      <div id="panel">
-        <div id="sticky">
-          <p id="progress">矩陣 待命</p>
-          <p id="live-fps">即時 FPS --</p>
-          <p id="pixel-height">角色像素高度 0</p>
-          <p id="census">玩家 0 · 小怪 0 · 頭目 0</p>
-          <p id="overlap">角色與按鈕：不重疊</p>
-          <p id="chrome-stats"></p>
-        </div>
-        <div class="row">
-          <span>面數</span>
-          <button type="button" data-tri="4000">4k</button>
-          <button type="button" data-tri="8000">8k</button>
-          <button type="button" data-tri="15000">15k</button>
-        </div>
-        <div class="row">
-          <span>貼圖</span>
-          <button type="button" data-tex="512">512</button>
-          <button type="button" data-tex="1024">1024</button>
-        </div>
-        <div class="row">
-          <span>材質</span>
-          <button type="button" data-mat="lambert">Lambert</button>
-          <button type="button" data-mat="standard">Standard</button>
-        </div>
-        <div class="row">
-          <span>鏡頭</span>
-          <button type="button" data-cam="portrait">現行直向</button>
-          <button type="button" data-cam="landscape">現行橫向</button>
-          <button type="button" data-cam="closeB">拉近橫向 B</button>
-          <button type="button" data-cam="closeC">拉近橫向 C</button>
-          <button type="button" data-cam="closeD">拉近直向 D</button>
-        </div>
-        <div class="row">
-          <button id="run-matrix" type="button">跑完整矩陣</button>
-          <button id="copy-results" type="button" disabled>複製結果</button>
-          <button id="go-fullscreen" type="button">全螢幕</button>
-          <span id="copy-state"></span>
-          <span id="wake">常亮：尚未</span>
-        </div>
+      <button id="summary" type="button" aria-expanded="false">FPS -- · 0px · 現行直向</button>
+      <p id="run-chip" hidden>0/60</p>
+      <div id="toolbar">
+        <button type="button" data-tri="4000">4k</button>
+        <button type="button" data-tri="8000">8k</button>
+        <button type="button" data-tri="15000">15k</button>
+        <button type="button" data-tex="512">512</button>
+        <button type="button" data-tex="1024">1024</button>
+        <button type="button" data-mat="lambert">Lambert</button>
+        <button type="button" data-mat="standard">Standard</button>
+        <button type="button" data-cam="portrait">現行直向</button>
+        <button type="button" data-cam="landscape">現行橫向</button>
+        <button type="button" data-cam="closeB">拉近橫向 B</button>
+        <button type="button" data-cam="closeC">拉近橫向 C</button>
+        <button type="button" data-cam="closeD">拉近直向 D</button>
+        <button id="run-matrix" type="button">跑完整矩陣</button>
+        <button id="copy-results" type="button" disabled>複製結果</button>
+        <button id="go-fullscreen" type="button">全螢幕</button>
+      </div>
+      <p id="ios-hint" hidden>Safari 沒有全螢幕，請用分享選單加入主畫面</p>
+      <div id="panel" hidden>
+        <p id="progress">矩陣 待命</p>
+        <p id="live-fps">即時 FPS --</p>
+        <p id="pixel-height">角色像素高度 0</p>
+        <p id="census">玩家 0 · 小怪 0 · 頭目 0</p>
+        <p id="overlap">角色與按鈕：不重疊</p>
+        <p id="chrome-stats"></p>
+        <p id="copy-state"></p>
+        <p id="wake">常亮：尚未</p>
         <p id="device"></p>
         <table id="matrix">
           <thead>

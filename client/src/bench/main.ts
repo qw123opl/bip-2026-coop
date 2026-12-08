@@ -1,7 +1,7 @@
 import { PARTICLE_CAP } from "@bip/shared";
 import { chromeGap, formatNum, summarize, toMarkdown, type BenchRow } from "./metrics.ts";
 import { startRun, stepRun, type RunPhase } from "./matrix.ts";
-import { matrixCombos, type BenchSpec, type CamId, type TexTier, type TriTier } from "./spec.ts";
+import { CAMERAS, matrixCombos, type BenchSpec, type CamId, type TexTier, type TriTier } from "./spec.ts";
 import { createBench, type BenchWorld } from "./world.ts";
 
 const combos = matrixCombos();
@@ -10,13 +10,17 @@ const stick = required(document.querySelector<HTMLElement>("#stick"), "stick");
 const skills = required(document.querySelector<HTMLElement>("#skills"), "skills");
 const hint = required(document.querySelector<HTMLElement>("#turn-hint"), "turn hint");
 const panel = required(document.querySelector<HTMLElement>("#panel"), "panel");
+const toolbar = required(document.querySelector<HTMLElement>("#toolbar"), "toolbar");
+const summary = required(document.querySelector<HTMLButtonElement>("#summary"), "summary");
+const runChip = required(document.querySelector<HTMLElement>("#run-chip"), "run chip");
+const iosHint = required(document.querySelector<HTMLElement>("#ios-hint"), "ios hint");
 
 const portrait = window.innerHeight >= window.innerWidth;
 const initial: BenchSpec = {
   playerTris: 4000,
   texture: 512,
   material: "lambert",
-  camera: portrait ? "portrait" : "landscape",
+  camera: portrait ? "portrait" : "closeB",
 };
 
 const world = createBench(canvas, { stick, skills }, initial);
@@ -29,6 +33,7 @@ let finish: (() => void) | null = null;
 let wake: WakeLockSentinel | null = null;
 let lastHud = 0;
 let last = performance.now();
+let cameraChosen = false;
 
 bindButtons();
 syncButtons(initial);
@@ -117,7 +122,12 @@ async function keepAwake(): Promise<void> {
 }
 
 function bindButtons(): void {
-  panel.addEventListener("click", (event) => {
+  summary.addEventListener("click", () => {
+    const open = panel.hidden;
+    panel.hidden = !open;
+    summary.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+  toolbar.addEventListener("click", (event) => {
     const button = (event.target as HTMLElement).closest("button");
     if (!button || button.disabled) return;
     if (button.id === "run-matrix") {
@@ -129,7 +139,8 @@ function bindButtons(): void {
       return;
     }
     if (button.id === "go-fullscreen") {
-      void document.documentElement.requestFullscreen?.().catch(() => undefined);
+      const request = document.documentElement.requestFullscreen;
+      if (request) void request.call(document.documentElement).catch(() => undefined);
       return;
     }
     if (run.t === "warmup" || run.t === "measure") return;
@@ -141,17 +152,23 @@ function bindButtons(): void {
     if (tri) next.playerTris = Number(tri) as TriTier;
     if (tex) next.texture = Number(tex) as TexTier;
     if (mat === "lambert" || mat === "standard") next.material = mat;
-    if (cam) next.camera = cam as CamId;
+    if (cam) {
+      next.camera = cam as CamId;
+      cameraChosen = true;
+    }
     world.setSpec(next);
     syncButtons(next);
+    paintHud();
   });
-  window.addEventListener("resize", () => {
+  const onViewport = () => {
     syncLayout();
     world.resize();
-  });
-  window.visualViewport?.addEventListener("resize", () => {
-    syncLayout();
-    world.resize();
+  };
+  window.addEventListener("resize", onViewport);
+  window.visualViewport?.addEventListener("resize", onViewport);
+  window.visualViewport?.addEventListener("scroll", onViewport);
+  window.addEventListener("orientationchange", () => {
+    requestAnimationFrame(() => requestAnimationFrame(onViewport));
   });
   document.addEventListener("fullscreenchange", paintHud);
   document.addEventListener("visibilitychange", () => {
@@ -168,14 +185,16 @@ function syncButtons(spec: BenchSpec): void {
 }
 
 function press(selector: string, key: string, value: string): void {
-  for (const button of panel.querySelectorAll<HTMLButtonElement>(selector)) {
+  for (const button of toolbar.querySelectorAll<HTMLButtonElement>(selector)) {
     const current = button.dataset[key] ?? "";
     button.setAttribute("aria-pressed", current === value ? "true" : "false");
   }
 }
 
 function setLocked(locked: boolean): void {
-  for (const button of panel.querySelectorAll<HTMLButtonElement>("[data-tri], [data-tex], [data-mat], [data-cam], #run-matrix")) {
+  toolbar.hidden = locked;
+  runChip.hidden = !locked;
+  for (const button of toolbar.querySelectorAll<HTMLButtonElement>("[data-tri], [data-tex], [data-mat], [data-cam], #run-matrix")) {
     button.disabled = locked;
   }
   const copy = document.querySelector<HTMLButtonElement>("#copy-results");
@@ -232,9 +251,14 @@ async function copyResults(): Promise<void> {
 function paintHud(): void {
   const live = recent.length > 0 ? summarize(recent).avgFps : 0;
   const phase = run.t === "warmup" || run.t === "measure" ? `${rows.length}/${combos.length} ${run.t === "warmup" ? "暖機" : "測量"}` : rows.length === combos.length ? "完成" : "待命";
+  const fps = recent.length > 0 ? formatNum(live, 1) : "--";
+  const pixels = formatNum(world.pixelHeight(), 0);
+  const preset = CAMERAS.find((item) => item.id === world.spec().camera)?.label ?? world.spec().camera;
+  summary.textContent = `FPS ${fps} · ${pixels}px · ${preset}`;
+  runChip.textContent = `${rows.length}/${combos.length}`;
   setText("#progress", `矩陣 ${phase}`);
-  setText("#live-fps", `即時 FPS ${recent.length > 0 ? formatNum(live, 1) : "--"}`);
-  setText("#pixel-height", `角色像素高度 ${formatNum(world.pixelHeight(), 0)}`);
+  setText("#live-fps", `即時 FPS ${fps}`);
+  setText("#pixel-height", `角色像素高度 ${pixels}`);
   setText("#overlap", world.overlap() ? "角色與按鈕：重疊" : "角色與按鈕：不重疊");
   const census = world.census();
   setText("#census", `玩家 ${census.players} · 小怪 ${census.minions} · 頭目 ${census.bosses} · 粒子上限 ${census.particles}`);
@@ -257,15 +281,34 @@ function deviceLine(view: BenchWorld): string {
     navigator.userAgent,
     `devicePixelRatio ${window.devicePixelRatio}`,
     `畫面 ${window.innerWidth}×${window.innerHeight}`,
+    `display-mode ${window.matchMedia("(display-mode: standalone)").matches ? "standalone" : "browser"}`,
     `WebGL ${info.unmasked}`,
     `RENDERER ${info.renderer}`,
   ].join("\n");
 }
 
 function syncLayout(): void {
-  const visual = window.visualViewport?.height ?? window.innerHeight;
-  document.documentElement.style.setProperty("--app-h", `${visual}px`);
-  hint.hidden = window.innerHeight < window.innerWidth;
+  const view = window.visualViewport;
+  const top = view?.offsetTop ?? 0;
+  const left = view?.offsetLeft ?? 0;
+  const height = view?.height ?? window.innerHeight;
+  const width = view?.width ?? window.innerWidth;
+  const root = document.documentElement;
+  root.style.setProperty("--vv-top", `${top}px`);
+  root.style.setProperty("--vv-left", `${left}px`);
+  root.style.setProperty("--vv-h", `${height}px`);
+  root.style.setProperty("--vv-w", `${width}px`);
+  root.style.setProperty("--app-h", `${height}px`);
+  hint.hidden = window.innerWidth > window.innerHeight;
+  const standalone = window.matchMedia("(display-mode: standalone)").matches;
+  const iphone = /iPhone|iPad/.test(navigator.userAgent);
+  iosHint.hidden = !iphone || standalone;
+  if (cameraChosen || run.t === "warmup" || run.t === "measure") return;
+  const nextCamera: CamId = window.innerWidth > window.innerHeight ? "closeB" : "portrait";
+  if (world.spec().camera === nextCamera) return;
+  const next = { ...world.spec(), camera: nextCamera };
+  world.setSpec(next);
+  syncButtons(next);
 }
 
 function setText(selector: string, text: string): void {
