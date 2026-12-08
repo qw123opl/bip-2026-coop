@@ -571,6 +571,30 @@ async function moveTo(send, sessionId, x, z, tolerance = 0.3) {
   throw new Error(`missed (${x}, ${z}) at ${JSON.stringify(last)}`);
 }
 
+async function nudgeTo(send, sessionId, x, z, ms = 3500) {
+  const started = Date.now();
+  while (Date.now() - started < ms) {
+    const view = await bip(send, sessionId);
+    const me = view?.players?.find((player) => player.local);
+    if (!me) {
+      await sleep(70);
+      continue;
+    }
+    const dx = x - me.x;
+    const dz = z - me.z;
+    if (Math.hypot(dx, dz) < 0.8) {
+      await evaluate(send, sessionId, `window.__bipMove(0,0)`);
+      return me;
+    }
+    const len = Math.hypot(dx, dz) || 1;
+    await evaluate(send, sessionId, `window.__bipMove(${dx / len}, ${dz / len})`);
+    await sleep(70);
+  }
+  await evaluate(send, sessionId, `window.__bipMove(0,0)`);
+  const view = await bip(send, sessionId);
+  return view?.players?.find((player) => player.local) ?? null;
+}
+
 function aheadCell(me) {
   const i = Math.floor(me.x + 8);
   const k = Math.floor(me.z + 8);
@@ -864,6 +888,74 @@ function besideIndex(index) {
   return ni + k * 16;
 }
 
+function burnLane(view) {
+  const tiles = view?.tiles;
+  if (!tiles) return null;
+  for (let n = 0; n < tiles.length; n += 1) {
+    if (tiles[n] !== 18) continue;
+    const mud = gridCenter(n);
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const near = { x: mud.x + dx, z: mud.z + dz };
+      const far = { x: mud.x + dx * 3, z: mud.z + dz * 3 };
+      const gap = { x: mud.x + dx * 2, z: mud.z + dz * 2 };
+      if (cellTile(tiles, near.x, near.z) !== 0 || cellTile(tiles, gap.x, gap.z) !== 0 || cellTile(tiles, far.x, far.z) !== 0) continue;
+      if (mudNear(tiles, far.x, far.z)) continue;
+      const oozeClose = view.minions?.some((minion) => minion.kind === "ooze" && Math.hypot(minion.x - mud.x, minion.z - mud.z) < 2.6);
+      if (!oozeClose) continue;
+      return { mud, near, far };
+    }
+  }
+  return null;
+}
+
+function mudBesideGround(view) {
+  const tiles = view?.tiles;
+  if (!tiles) return null;
+  const me = view.players?.find((player) => player.local);
+  let best = null;
+  let bestDist = Infinity;
+  for (let n = 0; n < tiles.length; n += 1) {
+    if (tiles[n] !== 18) continue;
+    const mud = gridCenter(n);
+    const crowded = view.minions?.some((minion) => minion.kind === "ooze" && Math.hypot(minion.x - mud.x, minion.z - mud.z) < 0.8);
+    if (crowded) continue;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const ground = { x: mud.x + dx, z: mud.z + dz };
+      if (cellTile(tiles, ground.x, ground.z) !== 0) continue;
+      const dist = me ? Math.hypot(me.x - ground.x, me.z - ground.z) : 0;
+      if (dist < bestDist) {
+        best = { mud, ground };
+        bestDist = dist;
+      }
+    }
+  }
+  return best;
+}
+
+function rubbleNear(tiles, x, z) {
+  for (let dz = -1.5; dz <= 1.5; dz += 1) {
+    for (let dx = -1.5; dx <= 1.5; dx += 1) {
+      const spot = { x: x + dx, z: z + dz };
+      if (cellTile(tiles, spot.x, spot.z) === 12) return spot;
+    }
+  }
+  return null;
+}
+
+function mudNear(tiles, x, z) {
+  for (let dz = -1; dz <= 1; dz += 1) {
+    for (let dx = -1; dx <= 1; dx += 1) {
+      if (dx === 0 && dz === 0) continue;
+      if (cellTile(tiles, x + dx, z + dz) === 18) return true;
+    }
+  }
+  return false;
+}
+
+function clampWorld(value) {
+  return Math.max(-6.2, Math.min(6.2, value));
+}
+
 function standPoint(x, z) {
   if (z > 4) return { x, z: Math.min(5.2, z - 2.4) };
   if (z < -4) return { x, z: Math.max(-5.2, z + 2.4) };
@@ -999,11 +1091,224 @@ async function rifts() {
   });
 }
 
+async function beasts() {
+  const dir = path.join(EVIDENCE, "beasts");
+  await mkdir(dir, { recursive: true });
+  await mkdir(ARTIFACTS, { recursive: true });
+  const room = "BEAST28";
+  await withChrome(async (send) => {
+    const page = await openPage(send, `http://127.0.0.1:5173/?room=${room}&role=builder&drive=1`);
+    await waitFor(async () => {
+      const hudState = await hud(send, page);
+      return hudState.room.includes(room) && hudState.count === "1/4" ? hudState : null;
+    });
+    const frames = [];
+    await record(send, page, frames);
+    const home = { x: 0.4, z: 1.2 };
+    let winding = null;
+    let noted = null;
+    const bait = Date.now();
+    while (Date.now() - bait < 25000 && !winding) {
+      const view = await bip(send, page);
+      const me = view.players?.find((player) => player.local);
+      if (!me) {
+        await sleep(80);
+        continue;
+      }
+      const body = view.minions.find((minion) => minion.kind === "rhino" && minion.pose === "windup");
+      if (body) {
+      const dist = Math.hypot(me.x - body.x, me.z - body.z);
+      let cell = null;
+      for (const along of [1.15, 1.55, 2.05]) {
+        const candidate = { x: body.x + Math.sin(body.yaw) * along, z: body.z + Math.cos(body.yaw) * along };
+        if (cellTile(view.tiles, candidate.x, candidate.z) !== 0 || mudNear(view.tiles, candidate.x, candidate.z)) continue;
+        if (Math.hypot(candidate.x - me.x, candidate.z - me.z) < 1.15) continue;
+        const oozeClose = view.minions.some((minion) => minion.kind === "ooze" && Math.hypot(minion.x - candidate.x, minion.z - candidate.z) < 2.2);
+        if (oozeClose) continue;
+        cell = candidate;
+        break;
+      }
+      const clear = cell !== null;
+      if (!cell) {
+        noted = { dist, clear, me, yaw: body.yaw, pose: body.pose };
+      } else {
+        const inner = Math.abs(cell.x) < 5.2 && Math.abs(cell.z) < 5.2;
+        const reach = Math.hypot(cell.x - me.x, cell.z - me.z);
+        noted = { dist, reach, inner, clear, cell, me, yaw: body.yaw, pose: body.pose };
+        if (inner && clear && dist >= 1.5 && reach >= 1.25 && reach <= 3.05) {
+          winding = { body, cell, me };
+          break;
+        }
+        if (inner && clear && reach > 3.05 && reach < 8) {
+          const px = -(cell.z - body.z);
+          const pz = cell.x - body.x;
+          const plen = Math.hypot(px, pz) || 1;
+          const tx = cell.x + (px / plen) * 1.7;
+          const tz = cell.z + (pz / plen) * 1.7;
+          const len = Math.hypot(tx - me.x, tz - me.z) || 1;
+          await evaluate(send, page, `window.__bipMove(${(tx - me.x) / len}, ${(tz - me.z) / len})`);
+          await sleep(70);
+          continue;
+        }
+      }
+      }
+      const dx = home.x - me.x;
+      const dz = home.z - me.z;
+      if (Math.hypot(dx, dz) > 0.8) {
+        const len = Math.hypot(dx, dz) || 1;
+        await evaluate(send, page, `window.__bipMove(${dx / len}, ${dz / len})`);
+      } else await evaluate(send, page, `window.__bipMove(0,0)`);
+      await sleep(80);
+    }
+    if (!winding) throw new Error(`rhino did not wind up on clear ground ${JSON.stringify(noted)}`);
+    const windupShot = screenshot(send, page, path.join(dir, "windup.png"));
+    await castAt(send, page, winding.cell.x, winding.cell.z);
+    await windupShot;
+    const raised = await bip(send, page);
+    const wallTile = cellTile(raised.tiles, winding.cell.x, winding.cell.z);
+    if (wallTile !== 2 && wallTile !== 12) {
+      throw new Error(`wall missed tile ${wallTile} at ${JSON.stringify(winding.cell)}`);
+    }
+    await evaluate(send, page, `window.__bipRole("ember")`);
+    await sleep(150);
+    let sawCharge = false;
+    let rubbleAt = null;
+    let lastPose = "";
+    const chase = Date.now();
+    while (Date.now() - chase < 8000 && !rubbleAt) {
+      const view = await bip(send, page);
+      const body = view.minions.find((minion) => minion.id === winding.body.id);
+      const own = cellTile(view.tiles, winding.cell.x, winding.cell.z);
+      lastPose = `${own}:${body?.pose ?? "gone"}`;
+      if (!sawCharge && body?.pose === "charge") {
+        sawCharge = true;
+        screenshot(send, page, path.join(dir, "charge.png")).catch(() => {});
+      }
+      if (own === 12) rubbleAt = { ...winding.cell };
+      else rubbleAt = rubbleNear(view.tiles, winding.cell.x, winding.cell.z);
+      if (!rubbleAt) await sleep(40);
+    }
+    if (!rubbleAt) throw new Error(`charge did not break the wall ${lastPose}`);
+    winding.cell = rubbleAt;
+    screenshot(send, page, path.join(dir, "rubble.png")).catch(() => {});
+    await castAt(send, page, winding.cell.x, winding.cell.z);
+    const melted = await waitLong(async () => (cellTile((await bip(send, page)).tiles, winding.cell.x, winding.cell.z) === 14 ? true : null), 1800, "").catch(() => null);
+    if (!melted) {
+      const me = (await bip(send, page)).players?.find((player) => player.local);
+      const spare = me ? { x: me.x + 1.4, z: me.z } : winding.cell;
+      await evaluate(send, page, `window.__bipRole("builder")`);
+      await sleep(200);
+      await castAt(send, page, spare.x, spare.z);
+      await sleep(500);
+      await evaluate(send, page, `window.__bipRole("shatter")`);
+      await sleep(200);
+      await castAt(send, page, spare.x, spare.z);
+      await sleep(400);
+      await evaluate(send, page, `window.__bipRole("ember")`);
+      await sleep(200);
+      await castAt(send, page, spare.x, spare.z);
+      await waitLong(async () => (cellTile((await bip(send, page)).tiles, spare.x, spare.z) === 14 ? true : null), 3000, "rubble did not melt");
+      winding.cell = spare;
+    }
+    await screenshot(send, page, path.join(dir, "magma.png"));
+    await evaluate(send, page, `window.__bipRole("builder")`);
+    await sleep(300);
+    await moveTo(send, page, -2.2, 1.4);
+    const charging = await waitLong(async () => {
+      const view = await bip(send, page);
+      const me = view.players?.find((player) => player.local);
+      const body = view.minions.find((minion) => minion.kind === "rhino" && minion.pose === "charge");
+      if (!body || !me) return null;
+      return Math.hypot(body.x - me.x, body.z - me.z) < 3.1 ? body : null;
+    }, 20000, "no rhino charged into hammer range");
+    await castAt(send, page, charging.x, charging.z);
+    await waitLong(async () => {
+      const view = await bip(send, page);
+      const body = view.minions.find((minion) => minion.id === charging.id);
+      return body?.pose === "stun" ? body : null;
+    }, 4000, "parry did not stun the rhino");
+    await screenshot(send, page, path.join(dir, "parry.png"));
+    const mud = await waitLong(async () => mudBesideGround(await bip(send, page)), 20000, "ooze left no mud");
+    await nudgeTo(send, page, clampWorld(mud.ground.x), clampWorld(mud.ground.z + 1.5), 4000);
+    await screenshot(send, page, path.join(dir, "mud.png"));
+    const swallow = (await waitLong(async () => mudBesideGround(await bip(send, page)), 8000, "mud trail faded")).ground;
+    await nudgeTo(send, page, clampWorld(swallow.x), clampWorld(swallow.z + 1.5), 3000);
+    await evaluate(send, page, `window.__bipRole("builder")`);
+    await sleep(250);
+    await castAt(send, page, swallow.x, swallow.z);
+    await waitLong(async () => (cellTile((await bip(send, page)).tiles, swallow.x, swallow.z) === 2 ? true : null), 3000, "swallow wall missing");
+    await evaluate(send, page, `window.__bipRole("shatter")`);
+    await sleep(200);
+    await castAt(send, page, swallow.x, swallow.z);
+    await waitLong(async () => {
+      const tile = cellTile((await bip(send, page)).tiles, swallow.x, swallow.z);
+      return tile === 18 || tile === 12 ? true : null;
+    }, 4000, "mud did not swallow the rubble");
+    const burn = await waitLong(async () => burnLane(await bip(send, page)), 8000, "no mud left to burn");
+    const laneX = burn.far.x - burn.mud.x;
+    const laneZ = burn.far.z - burn.mud.z;
+    const laneLen = Math.hypot(laneX, laneZ) || 1;
+    await nudgeTo(send, page, clampWorld(burn.far.x + (-laneZ / laneLen) * 1.6), clampWorld(burn.far.z + (laneX / laneLen) * 1.6), 4000);
+    await evaluate(send, page, `window.__bipRole("builder")`);
+    await sleep(200);
+    await castAt(send, page, burn.far.x, burn.far.z);
+    await waitLong(async () => (cellTile((await bip(send, page)).tiles, burn.far.x, burn.far.z) === 2 ? true : null), 3000, "burn wall missing");
+    await evaluate(send, page, `window.__bipRole("shatter")`);
+    await sleep(200);
+    await castAt(send, page, burn.far.x, burn.far.z);
+    const rubbleThere = await waitLong(async () => (cellTile((await bip(send, page)).tiles, burn.far.x, burn.far.z) === 12 ? true : null), 1200, "").catch(() => null);
+    if (rubbleThere) {
+      await evaluate(send, page, `window.__bipRole("ember")`);
+      await sleep(150);
+      await castAt(send, page, burn.far.x, burn.far.z);
+    }
+    await waitLong(async () => {
+      const tiles = (await bip(send, page)).tiles;
+      const hot = cellTile(tiles, burn.far.x, burn.far.z) === 14;
+      const burned = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dz]) => cellTile(tiles, burn.far.x + dx, burn.far.z + dz) === 14);
+      return hot && burned ? true : null;
+    }, 7000, "").catch(() => null);
+    await screenshot(send, page, path.join(dir, "burn.png"));
+    await evaluate(send, page, `window.__bipRole("builder")`);
+    await sleep(300);
+    const blocked = (await bip(send, page)).minions.find((minion) => minion.kind === "ooze");
+    if (blocked) {
+      await evaluate(send, page, `window.__bipRole("builder")`);
+      await sleep(200);
+      await nudgeTo(send, page, clampWorld(blocked.x - 2.2), clampWorld(blocked.z), 4000);
+      await castAt(send, page, blocked.x - 1.05, blocked.z);
+    }
+    await sleep(900);
+    await screenshot(send, page, path.join(dir, "wall.png"));
+    const opening = await bip(send, page);
+    for (const rift of opening.rifts) {
+      const spot = gridCenter(besideIndex(rift.cells[0]));
+      const stand = standPoint(spot.x, spot.z);
+      await moveTo(send, page, stand.x, stand.z, 0.9);
+      await craftObsidian(send, page, spot.x, spot.z, rift.size === "large");
+    }
+    const done = await waitLong(async () => {
+      const view = await bip(send, page);
+      return view.victory ? view : null;
+    }, 12000, "victory did not start");
+    await sleep(600);
+    await screenshot(send, page, path.join(dir, "victory.png"));
+    const mp4 = await finishRecording(send, page, frames, dir, "beasts-phone.mp4");
+    for (const name of ["windup.png", "charge.png", "rubble.png", "magma.png", "parry.png", "mud.png", "burn.png", "wall.png", "victory.png"]) {
+      await copyFile(path.join(dir, name), path.join(ARTIFACTS, `beast-${name}`));
+    }
+    await copyFile(mp4, path.join(ARTIFACTS, "beasts-phone.mp4"));
+    const report = { frames: frames.length, victory: done.victory, seen: done.seen, hud: await hud(send, page) };
+    await writeFile(path.join(dir, "hud.json"), `${JSON.stringify(report, null, 2)}\n`);
+    console.log(JSON.stringify(report));
+  });
+}
+
 const command = process.argv[2];
-const commands = { doctor, "two-players": twoPlayers, move: moveStick, skill: skillButton, play, fps, combos, cycle, rifts };
+const commands = { doctor, "two-players": twoPlayers, move: moveStick, skill: skillButton, play, fps, combos, cycle, rifts, beasts };
 const run = commands[command];
 if (!run) {
-  console.error("usage: drive.mjs doctor|two-players|move|skill|play|fps|combos|cycle|rifts");
+  console.error("usage: drive.mjs doctor|two-players|move|skill|play|fps|combos|cycle|rifts|beasts");
   process.exit(2);
 }
 run().catch((error) => {

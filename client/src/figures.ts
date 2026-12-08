@@ -245,6 +245,35 @@ export function createMinion(): Group {
   return group;
 }
 
+export function createRhino(): Group {
+  const group = new Group();
+  const stone = lambert(0x8a8175);
+  const horn = lambert(0xe7d7b1);
+  add(group, geo.bossLeg, stone, -0.28, 0.28, 0.22);
+  add(group, geo.bossLeg, stone, 0.28, 0.28, 0.22);
+  add(group, geo.bossLeg, stone, -0.28, 0.28, -0.22);
+  add(group, geo.bossLeg, stone, 0.28, 0.28, -0.22);
+  add(group, geo.bossBody, stone, 0, 0.62, 0).scale.set(0.72, 0.7, 0.78);
+  add(group, geo.bossHead, stone, 0, 0.78, 0.62).scale.set(0.7, 0.7, 0.7);
+  add(group, geo.snout, horn, 0, 0.7, 0.92).scale.set(0.8, 0.8, 0.8);
+  add(group, geo.horn, horn, -0.12, 1.05, 0.7, { z: 0.5, x: 0.6 });
+  add(group, geo.horn, horn, 0.12, 1.05, 0.7, { z: -0.5, x: 0.6 });
+  collapse(group);
+  return group;
+}
+
+export function createOoze(): Group {
+  const group = new Group();
+  const body = lambert(0x6d7a32);
+  const belly = lambert(0xc6b15a);
+  add(group, geo.mane, body, 0, 0.28, 0).scale.set(1.7, 0.7, 1.5);
+  add(group, geo.mane, belly, 0, 0.34, 0.2).scale.set(0.7, 0.35, 0.6);
+  add(group, geo.eye, mat.carve, -0.12, 0.4, 0.28);
+  add(group, geo.eye, mat.carve, 0.12, 0.4, 0.28);
+  collapse(group);
+  return group;
+}
+
 export type BossFigure = {
   group: Group;
   body: Group;

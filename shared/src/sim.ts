@@ -77,6 +77,26 @@ export const SLAM_DAMAGE = 22;
 export const FUNNEL_DAMAGE = 18;
 export const FUNNEL_LOCK_TICKS = 30;
 export const MINION_HP = 48;
+export const RHINO_HP = MINION_HP * 3;
+export const OOZE_HP = Math.round(MINION_HP * 0.6);
+export const RHINO_AGGRO = 6;
+export const RHINO_WINDUP_TICKS = Math.round(0.8 * TICK_RATE);
+export const RHINO_SPEED = 6;
+export const RHINO_CHARGE = 8;
+export const RHINO_STUN_TICKS = 2 * TICK_RATE;
+export const RHINO_OBSIDIAN_STUN_TICKS = 3 * TICK_RATE;
+export const RHINO_OBSIDIAN_DAMAGE = 36;
+export const RHINO_HIT_DAMAGE = 16;
+export const RHINO_KNOCK = 1.5;
+export const PARRY_KNOCK = 2;
+export const PARRY_LEAD = RHINO_SPEED * 0.3;
+export const OOZE_SPEED = 1.75;
+export const OOZE_MAGMA_DAMAGE = 12;
+export const MUD_TICKS = 8 * TICK_RATE;
+export const MUD_QUENCH = 70;
+export const RHINO_CAP = 2;
+export const OOZE_CAP = 3;
+export const SPAWN_CYCLE = ["grunt", "grunt", "ooze", "grunt", "rhino"] as const;
 export const WALL_RISE_TICKS = 18;
 export const HANDOFF_BEFORE_TICKS = 15;
 export const HANDOFF_AFTER_TICKS = 30;
@@ -95,6 +115,11 @@ export const ROLE_LABEL = { builder: "岳坤", shatter: "裂川", ember: "焰璃
 export const SKILL_LABEL = { builder: "鎮山錘", shatter: "破壁", ember: "煉石" } as const;
 
 export type Role = "shatter" | "ember" | "builder";
+export type EnemyKind = (typeof SPAWN_CYCLE)[number];
+export type RhinoAct =
+  | { t: "seek" }
+  | { t: "windup"; dx: number; dz: number; until: number }
+  | { t: "charge"; dx: number; dz: number; left: number; struck: boolean };
 
 export type BurnKind = "fire" | "lava";
 
@@ -114,7 +139,8 @@ export type Cell =
   | { t: "rubble"; born: number; kind: "stone" | "obsidian" }
   | { t: "magma"; heat: number; bank: number; born: number; by: string }
   | { t: "shell" }
-  | { t: "obsidian"; thick: boolean };
+  | { t: "obsidian"; thick: boolean }
+  | { t: "mud"; until: number };
 
 export type Cooldowns = Record<Role, number>;
 
@@ -128,6 +154,7 @@ export type Actor = {
   hp: number;
   maxHp: number;
   pureStay: number;
+  shove?: { vx: number; vz: number; ticks: number } | null;
 };
 
 export type SlideCause = "shatter" | "wall";
@@ -152,6 +179,8 @@ export type Minion = {
   stunUntil: number;
   comboLock: number;
   ashUntil: number;
+  kind: EnemyKind;
+  act: RhinoAct;
 };
 
 export type Boss = {
@@ -190,6 +219,7 @@ export type SimState = {
   clock: RiftClock;
   layout: RiftSpec[];
   victory: Victory | null;
+  brood: number;
 };
 
 export type TickCommand = { id: string; moveX: number; moveZ: number; cast: boolean; aim?: AimPoint | null };
@@ -212,7 +242,7 @@ export type FxEvent = { x: number; z: number; amount: number; heavy: boolean; ce
 
 export type TickResult = { state: SimState; fx: FxEvent[]; impact: Impact };
 
-export type TileCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17;
+export type TileCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18;
 
 const MINION_SPAWNS: ReadonlyArray<{ x: number; z: number }> = [
   { x: 0.5, z: 7.5 },
@@ -263,6 +293,7 @@ export function createMatch(options?: { clock?: RiftClock; layout?: readonly Rif
     clock,
     layout,
     victory: null,
+    brood: 0,
   };
 }
 
@@ -272,6 +303,7 @@ export function restartMatch(state: SimState): SimState {
     ...actor,
     hp: actor.maxHp,
     pureStay: 0,
+    shove: null,
     cd: emptyCooldowns(),
   }));
   return fresh;
@@ -286,6 +318,7 @@ export function addActor(
     hp: PLAYER_MAX_HP,
     maxHp: PLAYER_MAX_HP,
     pureStay: 0,
+    shove: null,
     ...actor,
   });
   return next;
@@ -320,18 +353,27 @@ export function simulateTick(state: SimState, commands: TickCommand[]): TickResu
 
   for (const actor of next.actors) {
     const command = byId.get(actor.id);
-    const moved = stepMovement(
-      actor.x,
-      actor.z,
-      actor.yaw,
-      command?.moveX ?? 0,
-      command?.moveZ ?? 0,
-      TICK_DT,
-      playerProbe(next),
-    );
-    actor.x = moved.x;
-    actor.z = moved.z;
-    actor.yaw = moved.yaw;
+    const shove = actor.shove;
+    if (shove && shove.ticks > 0) {
+      const moved = slide(actor.x, actor.z, shove.vx, shove.vz, playerProbe(next));
+      actor.x = moved.x;
+      actor.z = moved.z;
+      shove.ticks -= 1;
+      if (shove.ticks <= 0) actor.shove = null;
+    } else {
+      const moved = stepMovement(
+        actor.x,
+        actor.z,
+        actor.yaw,
+        command?.moveX ?? 0,
+        command?.moveZ ?? 0,
+        TICK_DT,
+        playerProbe(next),
+      );
+      actor.x = moved.x;
+      actor.z = moved.z;
+      actor.yaw = moved.yaw;
+    }
     for (const role of ["shatter", "ember", "builder"] as const) {
       if (actor.cd[role] > 0) actor.cd[role] -= 1;
     }
@@ -350,7 +392,6 @@ export function simulateTick(state: SimState, commands: TickCommand[]): TickResu
   }
 
   impact = stronger(impact, resolveCasts(next, fx));
-  impact = stronger(impact, stepRifts(next, fx));
   regenOnPure(next);
 
   const burn = standingBurn(next);
@@ -361,6 +402,8 @@ export function simulateTick(state: SimState, commands: TickCommand[]): TickResu
   }
 
   impact = stronger(impact, stepMinions(next, fx));
+  resolveMud(next);
+  impact = stronger(impact, stepRifts(next, fx));
   if (resolveBossPit(next, fx)) impact = stronger(impact, IMPACT.pit);
   impact = stronger(impact, stepBoss(next, fx));
 
@@ -376,6 +419,7 @@ export function encodeTiles(cells: Cell[], tick = 0): TileCode[] {
     else if (cell.t === "magma") tiles.push(14);
     else if (cell.t === "shell") tiles.push(15);
     else if (cell.t === "obsidian") tiles.push(cell.thick ? 17 : 16);
+    else if (cell.t === "mud") tiles.push(18);
     else if (cell.t === "bridge") {
       const warn = cellWarns(cell.until, tick);
       const lava = cell.fire?.kind === "lava";
@@ -603,6 +647,7 @@ function castEmber(state: SimState, targets: number[], caster: Actor, fx: FxEven
 
 /** A pit under the first planned cell bridges the planned line. Otherwise the planned cells rise as walls. */
 function castBuilder(state: SimState, targets: number[], caster: Actor, fx: FxEvent[]): Impact {
+  parryChargers(state, targets);
   const first = targets[0];
   if (first === undefined) return IMPACT.none;
   if (state.cells[first]?.t === "pit") {
@@ -779,7 +824,13 @@ function pureIndex(state: SimState): Set<number> {
   return new Set(pureCells(state));
 }
 
-function makeMinion(id: number, x: number, z: number): Minion {
+function hpFor(kind: EnemyKind): number {
+  if (kind === "rhino") return RHINO_HP;
+  if (kind === "ooze") return OOZE_HP;
+  return MINION_HP;
+}
+
+function makeMinion(id: number, x: number, z: number, kind: EnemyKind = "grunt"): Minion {
   return {
     id,
     x,
@@ -791,10 +842,12 @@ function makeMinion(id: number, x: number, z: number): Minion {
     nextAttackAt: 0,
     telegraph: null,
     flashUntil: 0,
-    hp: MINION_HP,
+    hp: hpFor(kind),
     stunUntil: 0,
     comboLock: 0,
     ashUntil: 0,
+    kind,
+    act: { t: "seek" },
   };
 }
 
@@ -812,7 +865,11 @@ function stepRifts(state: SimState, fx: FxEvent[]): Impact {
     if (state.tick < rift.nextSpawnAt) continue;
     rift.nextSpawnAt += state.clock.spawnTicks;
     if (room >= ENEMY_CAP) continue;
-    if (spawnFromRift(state, rift)) room += 1;
+    const pick = peekKind(state);
+    if (spawnFromRift(state, rift, pick.kind)) {
+      state.brood = pick.next;
+      room += 1;
+    }
   }
   return IMPACT.none;
 }
@@ -820,7 +877,7 @@ function stepRifts(state: SimState, fx: FxEvent[]): Impact {
 function spewMud(state: SimState, rift: Rift, fx: FxEvent[]): void {
   for (const index of cellsWithin(rift.cells, MUD_RADIUS)) {
     const cell = state.cells[index];
-    if (cell?.t !== "wall" && cell?.t !== "rubble" && cell?.t !== "magma" && cell?.t !== "shell") continue;
+    if (cell?.t !== "wall" && cell?.t !== "rubble" && cell?.t !== "magma" && cell?.t !== "shell" && cell?.t !== "mud") continue;
     state.cells[index] = { t: "ground", fire: null, rubbleUntil: 0 };
   }
   const origin = rift.cells[0];
@@ -829,7 +886,7 @@ function spewMud(state: SimState, rift: Rift, fx: FxEvent[]): void {
   fx.push({ x: spot.x, z: spot.z, amount: 0, heavy: false, cell: origin, kind: "mud" });
 }
 
-function spawnFromRift(state: SimState, rift: Rift): boolean {
+function spawnFromRift(state: SimState, rift: Rift, kind: EnemyKind): boolean {
   const pure = pureIndex(state);
   const open = spawnCandidates(rift.cells).filter((index) => !pure.has(index));
   open.sort((left, right) => Number(rift.cells.includes(right)) - Number(rift.cells.includes(left)));
@@ -846,8 +903,31 @@ function spawnFromRift(state: SimState, rift: Rift): boolean {
   if (pick === null) return false;
   const spot = cellCenter(pick);
   const id = state.minions.reduce((max, minion) => Math.max(max, minion.id), 0) + 1;
-  state.minions.push(makeMinion(id, spot.x, spot.z));
+  state.minions.push(makeMinion(id, spot.x, spot.z, kind));
   return true;
+}
+
+function living(state: SimState, kind: EnemyKind): number {
+  let total = 0;
+  for (const minion of state.minions) {
+    if (minion.alive && minion.ashUntil === 0 && minion.kind === kind) total += 1;
+  }
+  return total;
+}
+
+function kindAllowed(state: SimState, kind: EnemyKind): boolean {
+  if (kind === "rhino") return living(state, "rhino") < RHINO_CAP;
+  if (kind === "ooze") return living(state, "ooze") < OOZE_CAP;
+  return true;
+}
+
+function peekKind(state: SimState): { kind: EnemyKind; next: number } {
+  for (let n = 0; n < SPAWN_CYCLE.length; n += 1) {
+    const kind = SPAWN_CYCLE[(state.brood + n) % SPAWN_CYCLE.length] ?? "grunt";
+    if (!kindAllowed(state, kind)) continue;
+    return { kind, next: state.brood + n + 1 };
+  }
+  return { kind: "grunt", next: state.brood + 1 };
 }
 
 function considerSeal(state: SimState, cell: number, thick: boolean, fx: FxEvent[]): Impact {
@@ -899,6 +979,9 @@ function recoverCells(state: SimState): void {
     const cell = state.cells[index];
     if (!cell) continue;
     if ((cell.t === "pit" || cell.t === "bridge") && state.tick >= cell.until) {
+      state.cells[index] = { t: "ground", fire: null, rubbleUntil: 0 };
+    }
+    if (cell.t === "mud" && state.tick >= cell.until) {
       state.cells[index] = { t: "ground", fire: null, rubbleUntil: 0 };
     }
   }
@@ -972,7 +1055,8 @@ function stepMinions(state: SimState, fx: FxEvent[]): Impact {
     if (stunned) {
       if (minion.slide?.by !== "wall") minion.slide = null;
       minion.telegraph = null;
-    } else if (!minion.slide && !minion.telegraph && state.tick >= minion.nextAttackAt) {
+      if (minion.kind === "rhino") minion.act = { t: "seek" };
+    } else if (!minion.slide && !minion.telegraph && state.tick >= minion.nextAttackAt && minion.kind === "grunt") {
       aimMinion(state, minion);
     }
     const slideLeft = minion.slide;
@@ -1005,6 +1089,10 @@ function stepMinions(state: SimState, fx: FxEvent[]): Impact {
           }
         }
       }
+    } else if (!stunned && !minion.slide && minion.kind === "rhino") {
+      impact = stronger(impact, stepRhino(state, minion, fx));
+    } else if (!stunned && !minion.slide && minion.kind === "ooze") {
+      stepOoze(state, minion);
     } else if (!stunned && target && !minion.telegraph) {
       const dx = target.x - minion.x;
       const dz = target.z - minion.z;
@@ -1040,6 +1128,284 @@ function stepMinions(state: SimState, fx: FxEvent[]): Impact {
     if (centerIsPit(state, minion.x, minion.z)) killMinion(state, minion);
   }
   return impact;
+}
+
+function stepRhino(state: SimState, minion: Minion, fx: FxEvent[]): Impact {
+  const act = minion.act;
+  if (act.t === "windup") {
+    minion.yaw = Math.atan2(act.dx, act.dz);
+    if (state.tick < act.until) return IMPACT.none;
+    minion.act = { t: "charge", dx: act.dx, dz: act.dz, left: RHINO_CHARGE, struck: false };
+  }
+  if (minion.act.t === "charge") return runCharge(state, minion, fx);
+  const prey = nearestBody(state, minion.x, minion.z);
+  if (!prey) return IMPACT.none;
+  const dx = prey.x - minion.x;
+  const dz = prey.z - minion.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist <= RHINO_AGGRO) {
+    const dirX = dist > 0.001 ? dx / dist : Math.sin(minion.yaw);
+    const dirZ = dist > 0.001 ? dz / dist : Math.cos(minion.yaw);
+    minion.act = { t: "windup", dx: dirX, dz: dirZ, until: state.tick + RHINO_WINDUP_TICKS };
+    minion.yaw = Math.atan2(dirX, dirZ);
+    return IMPACT.none;
+  }
+  const step = Math.min(MINION_SPEED * TICK_DT, dist);
+  const scale = step / dist;
+  minion.yaw = Math.atan2(dx, dz);
+  const moved = slide(minion.x, minion.z, dx * scale, dz * scale, minionProbe(state));
+  minion.x = moved.x;
+  minion.z = moved.z;
+  return IMPACT.none;
+}
+
+function runCharge(state: SimState, minion: Minion, fx: FxEvent[]): Impact {
+  const act = minion.act;
+  if (act.t !== "charge") return IMPACT.none;
+  const step = Math.min(RHINO_SPEED * TICK_DT, act.left);
+  const nx = minion.x + act.dx * step;
+  const nz = minion.z + act.dz * step;
+  minion.yaw = Math.atan2(act.dx, act.dz);
+  const hit = blockingContact(state, nx, nz);
+  if (hit?.kind === "obsidian") {
+    minion.act = { t: "seek" };
+    hurtMinion(state, minion, RHINO_OBSIDIAN_DAMAGE);
+    if (minion.alive) {
+      minion.stunUntil = state.tick + RHINO_OBSIDIAN_STUN_TICKS;
+      minion.flashUntil = minion.stunUntil;
+    }
+    return IMPACT.heavy;
+  }
+  if (hit?.kind === "wall") {
+    breakWalls(state, hit.index, act.dx, act.dz);
+    minion.act = { t: "seek" };
+    if (minion.alive) {
+      minion.stunUntil = state.tick + RHINO_STUN_TICKS;
+      minion.flashUntil = minion.stunUntil;
+    }
+    return IMPACT.heavy;
+  }
+  if (outsideGrid(nx, nz)) {
+    minion.act = { t: "seek" };
+    return IMPACT.none;
+  }
+  minion.x = nx;
+  minion.z = nz;
+  act.left -= step;
+  let impact: Impact = IMPACT.none;
+  if (!act.struck) {
+    for (const actor of state.actors) {
+      if (Math.hypot(actor.x - minion.x, actor.z - minion.z) > PLAYER_RADIUS + 0.45) continue;
+      act.struck = true;
+      actor.hp = Math.max(0, actor.hp - RHINO_HIT_DAMAGE);
+      actor.shove = {
+        vx: (act.dx * RHINO_KNOCK) / KNOCK_TICKS,
+        vz: (act.dz * RHINO_KNOCK) / KNOCK_TICKS,
+        ticks: KNOCK_TICKS,
+      };
+      fx.push({ x: actor.x, z: actor.z, amount: RHINO_HIT_DAMAGE, heavy: true, cell: null, kind: "strike" });
+      impact = IMPACT.heavy;
+      break;
+    }
+  }
+  if (act.left <= 0.001) minion.act = { t: "seek" };
+  return impact;
+}
+
+function breakWalls(state: SimState, index: number, dx: number, dz: number): void {
+  const axis = aimAxis(dx, dz, 0);
+  let i = index % GRID_SIZE;
+  let k = Math.floor(index / GRID_SIZE);
+  let broke = 0;
+  while (broke < 3 && inGrid(i, k)) {
+    if (cellAt(state, i, k)?.t !== "wall") break;
+    if (!placeRubble(state, i + k * GRID_SIZE, "stone")) break;
+    broke += 1;
+    i += axis.di;
+    k += axis.dk;
+  }
+  enforceRubbleCap(state);
+}
+
+function blockingContact(state: SimState, x: number, z: number): { index: number; kind: "wall" | "obsidian" } | null {
+  const i0 = Math.max(0, Math.floor(x - MINION_RADIUS - GRID_ORIGIN));
+  const i1 = Math.min(GRID_SIZE - 1, Math.floor(x + MINION_RADIUS - GRID_ORIGIN));
+  const k0 = Math.max(0, Math.floor(z - MINION_RADIUS - GRID_ORIGIN));
+  const k1 = Math.min(GRID_SIZE - 1, Math.floor(z + MINION_RADIUS - GRID_ORIGIN));
+  let best: { index: number; kind: "wall" | "obsidian"; along: number } | null = null;
+  for (let k = k0; k <= k1; k += 1) {
+    for (let i = i0; i <= i1; i += 1) {
+      const cell = cellAt(state, i, k);
+      if ((cell?.t !== "wall" && cell?.t !== "obsidian") || !circleHitsCell(x, z, MINION_RADIUS, i, k)) continue;
+      const spot = cellCenter(i + k * GRID_SIZE);
+      const along = Math.hypot(spot.x - x, spot.z - z);
+      const kind = cell.t;
+      if (!best || along < best.along) best = { index: i + k * GRID_SIZE, kind, along };
+    }
+  }
+  return best ? { index: best.index, kind: best.kind } : null;
+}
+
+function stepOoze(state: SimState, minion: Minion): void {
+  const goal = oozeGoal(state, minion);
+  if (goal) {
+    const dx = goal.x - minion.x;
+    const dz = goal.z - minion.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > 0.05) {
+      const step = Math.min(OOZE_SPEED * TICK_DT, dist);
+      const scale = step / dist;
+      minion.yaw = Math.atan2(dx, dz);
+      const moved = slide(minion.x, minion.z, dx * scale, dz * scale, minionProbe(state));
+      minion.x = moved.x;
+      minion.z = moved.z;
+    }
+  }
+  paintMud(state, minion);
+  const index = cellIndexAt(minion.x, minion.z);
+  const cell = index === null ? undefined : state.cells[index];
+  if (cell?.t === "magma" && cell.heat >= MUD_QUENCH) hurtMinion(state, minion, OOZE_MAGMA_DAMAGE);
+}
+
+function oozeGoal(state: SimState, minion: Minion): { x: number; z: number } | null {
+  let best: { x: number; z: number } | null = null;
+  let bestDist = Infinity;
+  for (let index = 0; index < state.cells.length; index += 1) {
+    const cell = state.cells[index];
+    if (cell?.t !== "rubble" && cell?.t !== "magma") continue;
+    const spot = cellCenter(index);
+    const dist = Math.hypot(spot.x - minion.x, spot.z - minion.z);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = spot;
+    }
+  }
+  if (best) return best;
+  const prey = nearestBody(state, minion.x, minion.z);
+  return prey ? { x: prey.x, z: prey.z } : null;
+}
+
+function paintMud(state: SimState, minion: Minion): void {
+  const index = cellIndexAt(minion.x, minion.z);
+  if (index === null || pureIndex(state).has(index)) return;
+  const cell = state.cells[index];
+  if (!cell || cell.t === "mud" || cell.t === "wall" || cell.t === "obsidian" || cell.t === "pit") return;
+  if (cell.t === "magma") {
+    if (cell.heat < MUD_QUENCH) state.cells[index] = { t: "shell" };
+    return;
+  }
+  if (cell.t === "ground" || cell.t === "rubble" || cell.t === "shell") {
+    state.cells[index] = { t: "mud", until: state.tick + MUD_TICKS };
+  }
+}
+
+function resolveMud(state: SimState): void {
+  for (let pass = 0; pass < 16; pass += 1) {
+    if (!touchMud(state)) return;
+  }
+}
+
+function touchMud(state: SimState): boolean {
+  const muds: Array<{ index: number; until: number }> = [];
+  for (let index = 0; index < state.cells.length; index += 1) {
+    const cell = state.cells[index];
+    if (cell?.t === "mud") muds.push({ index, until: cell.until });
+  }
+  let changed = false;
+  const burned = new Set<number>();
+  for (const mud of muds) {
+    const i = mud.index % GRID_SIZE;
+    const k = Math.floor(mud.index / GRID_SIZE);
+    for (const [di, dk] of NEIGHBORS) {
+      if (!inGrid(i + di, k + dk)) continue;
+      const index = i + di + (k + dk) * GRID_SIZE;
+      const cell = state.cells[index];
+      if (cell?.t === "magma" && cell.heat >= MUD_QUENCH) burned.add(mud.index);
+    }
+  }
+  for (const index of burned) {
+    const mud = state.cells[index];
+    if (mud?.t !== "mud") continue;
+    let heat = MUD_QUENCH;
+    let by = "";
+    const i = index % GRID_SIZE;
+    const k = Math.floor(index / GRID_SIZE);
+    for (const [di, dk] of NEIGHBORS) {
+      if (!inGrid(i + di, k + dk)) continue;
+      const cell = state.cells[i + di + (k + dk) * GRID_SIZE];
+      if (cell?.t === "magma" && cell.heat >= heat) {
+        heat = cell.heat;
+        by = cell.by;
+      }
+    }
+    state.cells[index] = { t: "magma", heat, bank: 0, born: state.tick, by };
+    changed = true;
+  }
+  for (const mud of muds) {
+    if (burned.has(mud.index) || state.cells[mud.index]?.t !== "mud") continue;
+    const i = mud.index % GRID_SIZE;
+    const k = Math.floor(mud.index / GRID_SIZE);
+    for (const [di, dk] of NEIGHBORS) {
+      if (!inGrid(i + di, k + dk)) continue;
+      const index = i + di + (k + dk) * GRID_SIZE;
+      const cell = state.cells[index];
+      if (cell?.t === "rubble") {
+        state.cells[index] = { t: "mud", until: mud.until };
+        changed = true;
+      } else if (cell?.t === "magma" && cell.heat < MUD_QUENCH) {
+        state.cells[index] = { t: "shell" };
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+function parryChargers(state: SimState, cells: number[]): void {
+  for (const minion of state.minions) {
+    if (!minion.alive || minion.kind !== "rhino" || minion.act.t !== "charge") continue;
+    if (!hammerHits(minion, cells)) continue;
+    const { dx, dz } = minion.act;
+    const pushed = slide(minion.x, minion.z, -dx * PARRY_KNOCK, -dz * PARRY_KNOCK, minionProbe(state));
+    minion.x = pushed.x;
+    minion.z = pushed.z;
+    minion.yaw = Math.atan2(-dx, -dz);
+    minion.act = { t: "seek" };
+    minion.slide = null;
+    minion.telegraph = null;
+    minion.stunUntil = state.tick + RHINO_STUN_TICKS;
+    minion.flashUntil = minion.stunUntil;
+  }
+}
+
+function hammerHits(minion: Minion, cells: number[]): boolean {
+  const act = minion.act;
+  if (act.t !== "charge") return false;
+  for (const index of cells) {
+    const i = index % GRID_SIZE;
+    const k = Math.floor(index / GRID_SIZE);
+    if (circleHitsCell(minion.x, minion.z, 0.55, i, k)) return true;
+    const spot = cellCenter(index);
+    const relX = spot.x - minion.x;
+    const relZ = spot.z - minion.z;
+    const along = relX * act.dx + relZ * act.dz;
+    const side = Math.hypot(relX - act.dx * along, relZ - act.dz * along);
+    if (along >= -0.8 && along <= PARRY_LEAD && side <= 0.75) return true;
+  }
+  return false;
+}
+
+function nearestBody(state: SimState, x: number, z: number): Actor | null {
+  let nearest: Actor | null = null;
+  let best = Infinity;
+  for (const actor of state.actors) {
+    const dist = Math.hypot(actor.x - x, actor.z - z);
+    if (dist < best) {
+      best = dist;
+      nearest = actor;
+    }
+  }
+  return nearest;
 }
 
 function aimMinion(state: SimState, minion: Minion): void {
@@ -1090,7 +1456,8 @@ function reviveMinion(state: SimState, minion: Minion): void {
   minion.slide = null;
   minion.telegraph = null;
   minion.flashUntil = 0;
-  minion.hp = MINION_HP;
+  minion.hp = hpFor(minion.kind);
+  minion.act = { t: "seek" };
   minion.stunUntil = 0;
   minion.comboLock = 0;
   minion.ashUntil = 0;
@@ -1280,20 +1647,26 @@ function standingBurn(state: SimState): { damage: number; period: number } | nul
 }
 
 function slamMinion(state: SimState, minion: Minion, fx: FxEvent[]): void {
+  hurtMinion(state, minion, SLAM_DAMAGE);
+  noteCombo(state, fx, "slam", minion.x, minion.z, SLAM_DAMAGE);
+  if (!minion.alive) return;
   minion.stunUntil = state.tick + SLAM_STUN_TICKS;
   minion.flashUntil = minion.stunUntil;
-  minion.hp -= SLAM_DAMAGE;
-  noteCombo(state, fx, "slam", minion.x, minion.z, SLAM_DAMAGE);
-  if (minion.hp <= 0) killMinion(state, minion);
 }
 
 function funnelMinion(state: SimState, minion: Minion, fx: FxEvent[]): boolean {
   if (!minion.alive) return false;
-  minion.hp -= FUNNEL_DAMAGE;
-  minion.flashUntil = Math.max(minion.flashUntil, state.tick + MINION_FLASH_TICKS);
+  hurtMinion(state, minion, FUNNEL_DAMAGE);
   noteCombo(state, fx, "funnel", minion.x, minion.z, FUNNEL_DAMAGE);
-  if (minion.hp <= 0) killMinion(state, minion);
   return true;
+}
+
+function hurtMinion(state: SimState, minion: Minion, amount: number): void {
+  if (!minion.alive) return;
+  const doubled = minion.kind === "rhino" && minion.stunUntil > state.tick;
+  minion.hp -= doubled ? amount * 2 : amount;
+  minion.flashUntil = Math.max(minion.flashUntil, state.tick + MINION_FLASH_TICKS);
+  if (minion.hp <= 0) killMinion(state, minion);
 }
 
 function hitsWall(state: SimState, x: number, z: number): boolean {
@@ -1375,7 +1748,14 @@ function blocks(cell: Cell | undefined): boolean {
 }
 
 function walkable(cell: Cell): boolean {
-  return cell.t === "ground" || cell.t === "bridge" || cell.t === "rubble" || cell.t === "magma" || cell.t === "shell";
+  return (
+    cell.t === "ground" ||
+    cell.t === "bridge" ||
+    cell.t === "rubble" ||
+    cell.t === "magma" ||
+    cell.t === "shell" ||
+    cell.t === "mud"
+  );
 }
 
 function bounceOffObsidian(state: SimState, minion: Minion, x: number, z: number): void {

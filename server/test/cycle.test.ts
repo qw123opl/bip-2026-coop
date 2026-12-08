@@ -88,6 +88,7 @@ test("magma that starts at 100 heat cools into shell and never becomes obsidian"
 
 test("rubble is still there after 30 seconds when the cap has room", () => {
   let state = addActor(createMatch(), actor("b", 0.5, 0.5, FACE_X, "builder"));
+  holdRifts(state);
   state = addActor(state, actor("s", 0.5, 0.5, FACE_X, "shatter"));
   const cell = indexAt(1.5, 0.5);
   state = resolve(state, [cmd("b")]);
@@ -99,6 +100,7 @@ test("rubble is still there after 30 seconds when the cap has room", () => {
 
 test("adding one rubble past the cap sinks the oldest and keeps 16", () => {
   let state = addActor(createMatch(), actor("b", 0.5, -6, FACE_X, "builder"));
+  holdRifts(state);
   state = addActor(state, actor("s", 0.5, -6, FACE_X, "shatter"));
   const rows = [-6, -3, 0, 3, 6];
   for (const z of rows) {
@@ -254,6 +256,10 @@ function trio(x: number, z: number): SimState {
   state = addActor(state, actor("s", x, z, FACE_X, "shatter"));
   state = addActor(state, actor("e", x, z, FACE_X, "ember"));
   return state;
+}
+
+function holdRifts(state: SimState): void {
+  for (const rift of state.rifts) rift.nextSpawnAt = 1_000_000;
 }
 
 function cool(state: SimState, ticks = SKILL_COOLDOWN): SimState {

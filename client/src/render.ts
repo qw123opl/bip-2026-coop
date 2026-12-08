@@ -66,7 +66,7 @@ import {
   basic,
   lambert,
 } from "./palette.ts";
-import { createBoss, createHero, createMinion, type Hero } from "./figures.ts";
+import { createBoss, createHero, createMinion, createOoze, createRhino, type Hero } from "./figures.ts";
 import { buildScenery } from "./scenery.ts";
 
 const PITCH = (50 * Math.PI) / 180;
@@ -325,9 +325,10 @@ function createTerrain(scene: Scene): {
   const fireCore = batch(new ConeGeometry(0.14, 0.5, 6), basic(0xffffff));
   const lavaPool = batch(new BoxGeometry(0.72, 0.08, 0.72), basic(0xffffff));
   const rubble = batch(new BoxGeometry(0.46, 0.22, 0.46), flat);
+  const mud = batch(new BoxGeometry(0.78, 0.08, 0.78), flat);
   const obsidian = batch(new BoxGeometry(0.86, 1.28, 0.86), flat);
   const obsidianThick = batch(new BoxGeometry(1.02, 1.62, 1.02), flat);
-  scene.add(cap, wall, plank, well, pitFloor, rim, fireOuter, fireCore, lavaPool, rubble, obsidian, obsidianThick);
+  scene.add(cap, wall, plank, well, pitFloor, rim, fireOuter, fireCore, lavaPool, rubble, mud, obsidian, obsidianThick);
   const dummy = new Object3D();
   const tint = new Color();
 
@@ -344,6 +345,7 @@ function createTerrain(scene: Scene): {
       let fireN = 0;
       let lavaN = 0;
       let rubbleN = 0;
+      let mudN = 0;
       let obsidianN = 0;
       let thickN = 0;
       const blink = Math.floor(now / 140) % 2 === 0;
@@ -358,9 +360,10 @@ function createTerrain(scene: Scene): {
         const lavaTile = tile === 9 || tile === 10 || tile === 11 || tile === 14;
         const rubbleTile = tile === 12 || tile === 13;
         const shellTile = tile === 15;
+        const mudTile = tile === 18;
         const warn = tile === 6 || tile === 7 || tile === 8 || tile === 11;
-        if (tile === 0 || tile === 4 || tile === 9 || rubbleTile || shellTile) {
-          const ground = shellTile ? 0x4e565c : lit ? 0xf6f1e8 : 0xe4d5c0;
+        if (tile === 0 || tile === 4 || tile === 9 || rubbleTile || shellTile || mudTile) {
+          const ground = mudTile ? 0x6a4a22 : shellTile ? 0x4e565c : lit ? 0xf6f1e8 : 0xe4d5c0;
           const tinted = warnSet.has(n) ? pulseHex(ground, 0x9a3412, now, n) : pureSet.has(n) ? mixHex(ground, 0xc5d7b2, 0.42) : ground;
           stamp(cap, capN, place.x, 0.08, place.z, tinted, 1, dummy, tint);
           capN += 1;
@@ -368,6 +371,10 @@ function createTerrain(scene: Scene): {
         if (rubbleTile) {
           stamp(rubble, rubbleN, place.x, 0.24, place.z, tile === 13 ? 0x2c2826 : 0x8d8478, 1, dummy, tint);
           rubbleN += 1;
+        }
+        if (mudTile) {
+          stamp(mud, mudN, place.x, 0.2, place.z, 0x5a2d6b, 1, dummy, tint);
+          mudN += 1;
         }
         if (tile === 16) {
           stamp(obsidian, obsidianN, place.x, 0.72, place.z, 0x1c1917, 1, dummy, tint);
@@ -419,6 +426,7 @@ function createTerrain(scene: Scene): {
       commit(fireCore, fireN);
       commit(lavaPool, lavaN);
       commit(rubble, rubbleN);
+      commit(mud, mudN);
       commit(obsidian, obsidianN);
       commit(obsidianThick, thickN);
     },
@@ -545,7 +553,75 @@ function createMinions(
   scene: Scene,
   puff: (x: number, z: number) => void,
 ): { sync: (minions: RenderFrame["minions"]) => void } {
-  const proto = createMinion();
+  const kinds = {
+    grunt: figureBatches(scene, createMinion()),
+    rhino: figureBatches(scene, createRhino()),
+    ooze: figureBatches(scene, createOoze()),
+  };
+  const line = new InstancedMesh(new BoxGeometry(0.16, 0.05, 1), basic(0xc2410c), ENEMY_CAP);
+  line.frustumCulled = false;
+  line.count = 0;
+  scene.add(line);
+  const white = new Color(0xffffff);
+  const ash = new Color(0xb8b2aa);
+  const lineTint = new Color(0xc2410c);
+  const last = new Map<number, { x: number; z: number }>();
+  const dummy = new Object3D();
+  return {
+    sync(minions) {
+      const shown = minions.slice(0, ENEMY_CAP);
+      for (const minion of shown) {
+        const prev = last.get(minion.id);
+        const jump = prev ? Math.hypot(minion.x - prev.x, minion.z - prev.z) : 0;
+        if (prev && jump > DUST_JUMP && jump < 2.4) puff(minion.x, minion.z);
+        last.set(minion.id, { x: minion.x, z: minion.z });
+      }
+      for (const kind of ["grunt", "rhino", "ooze"] as const) {
+        const group = shown.filter((minion) => (minion.kind ?? "grunt") === kind);
+        for (const { mesh, tint } of kinds[kind]) {
+          group.forEach((minion, index) => {
+            const pitch = minion.pose === "windup" ? 0.7 : minion.pose === "charge" ? 0.2 : 0;
+            dummy.position.set(minion.x, minion.ash ? 0.08 : FLOOR_Y, minion.z);
+            dummy.rotation.order = "YXZ";
+            dummy.rotation.set(pitch, minion.yaw, 0);
+            const squat = minion.ash ? 0.35 : minion.pose === "stun" ? 0.72 : 1;
+            dummy.scale.set(minion.ash ? 0.7 : 1, squat, minion.ash ? 0.7 : 1);
+            dummy.updateMatrix();
+            mesh.setMatrixAt(index, dummy.matrix);
+            mesh.setColorAt(index, minion.ash ? ash : minion.flash ? white : tint);
+          });
+          mesh.count = group.length;
+          mesh.visible = group.length > 0;
+          mesh.instanceMatrix.needsUpdate = true;
+          if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+        }
+      }
+      let lines = 0;
+      for (const minion of shown) {
+        if (!minion.line || lines >= ENEMY_CAP) continue;
+        const mark = minion.line;
+        dummy.position.set(
+          mark.x + Math.sin(mark.yaw) * mark.len * 0.5,
+          0.14,
+          mark.z + Math.cos(mark.yaw) * mark.len * 0.5,
+        );
+        dummy.rotation.order = "XYZ";
+        dummy.rotation.set(0, mark.yaw, 0);
+        dummy.scale.set(1, 1, Math.max(mark.len, 0.2));
+        dummy.updateMatrix();
+        line.setMatrixAt(lines, dummy.matrix);
+        line.setColorAt(lines, lineTint);
+        lines += 1;
+      }
+      line.count = lines;
+      line.visible = lines > 0;
+      line.instanceMatrix.needsUpdate = true;
+      if (line.instanceColor) line.instanceColor.needsUpdate = true;
+    },
+  };
+}
+
+function figureBatches(scene: Scene, proto: Group): Array<{ mesh: InstancedMesh; tint: Color }> {
   const batches = proto.children.flatMap((child) => {
     if (!(child instanceof Mesh)) return [];
     const source = child.material;
@@ -556,39 +632,7 @@ function createMinions(
     scene.add(mesh);
     return [{ mesh, tint }];
   });
-  const white = new Color(0xffffff);
-  const ash = new Color(0xb8b2aa);
-  const last = new Map<number, { x: number; z: number }>();
-  const dummy = new Object3D();
-  return {
-    sync(minions) {
-      const count = Math.min(minions.length, ENEMY_CAP);
-      for (let index = 0; index < count; index += 1) {
-        const minion = minions[index];
-        if (!minion) continue;
-        const prev = last.get(minion.id);
-        const jump = prev ? Math.hypot(minion.x - prev.x, minion.z - prev.z) : 0;
-        if (prev && jump > DUST_JUMP && jump < 2) puff(minion.x, minion.z);
-        last.set(minion.id, { x: minion.x, z: minion.z });
-      }
-      for (const { mesh, tint } of batches) {
-        for (let index = 0; index < count; index += 1) {
-          const minion = minions[index];
-          if (!minion) continue;
-          dummy.position.set(minion.x, minion.ash ? 0.08 : FLOOR_Y, minion.z);
-          dummy.rotation.set(0, minion.yaw, 0);
-          dummy.scale.set(minion.ash ? 0.7 : 1, minion.ash ? 0.35 : 1, minion.ash ? 0.7 : 1);
-          dummy.updateMatrix();
-          mesh.setMatrixAt(index, dummy.matrix);
-          mesh.setColorAt(index, minion.ash ? ash : minion.flash ? white : tint);
-        }
-        mesh.count = count;
-        mesh.visible = count > 0;
-        mesh.instanceMatrix.needsUpdate = true;
-        if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
-      }
-    },
-  };
+  return batches;
 }
 
 /** Player windup cells for everyone, plus this player's local aim preview. */

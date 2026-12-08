@@ -1,6 +1,6 @@
 import type { Impact } from "./combat";
 import type { RiftView } from "./rift";
-import type { FxEvent, FxKind, Role, TileCode } from "./sim";
+import type { EnemyKind, FxEvent, FxKind, Role, TileCode } from "./sim";
 
 export type { FxEvent, FxKind, Role, TileCode };
 export {
@@ -78,6 +78,24 @@ export {
   SLAM_STUN_TICKS,
   FUNNEL_DAMAGE,
   MINION_HP,
+  RHINO_HP,
+  OOZE_HP,
+  RHINO_AGGRO,
+  RHINO_WINDUP_TICKS,
+  RHINO_SPEED,
+  RHINO_CHARGE,
+  RHINO_STUN_TICKS,
+  RHINO_OBSIDIAN_STUN_TICKS,
+  RHINO_OBSIDIAN_DAMAGE,
+  RHINO_HIT_DAMAGE,
+  RHINO_KNOCK,
+  PARRY_KNOCK,
+  OOZE_SPEED,
+  MUD_TICKS,
+  MUD_QUENCH,
+  RHINO_CAP,
+  OOZE_CAP,
+  SPAWN_CYCLE,
   COMBO_LABEL,
   addActor,
   blockedAt,
@@ -95,6 +113,7 @@ export {
   type Actor,
   type Boss,
   type Cell,
+  type EnemyKind,
   type ComboKind,
   type Cooldowns,
   type Fire,
@@ -170,6 +189,10 @@ export type ClientMessage =
   | { t: "role"; role: Role }
   | { t: "restart" };
 
+export type MinionPose = "walk" | "windup" | "charge" | "stun";
+
+export type ChargeLine = { x: number; z: number; yaw: number; len: number };
+
 export type MinionView = {
   id: number;
   x: number;
@@ -178,6 +201,9 @@ export type MinionView = {
   flash: boolean;
   ash: boolean;
   windup: WindupView | null;
+  kind: EnemyKind;
+  pose: MinionPose;
+  line: ChargeLine | null;
 };
 
 export type ServerMessage =
