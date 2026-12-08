@@ -18,15 +18,17 @@ body {
   margin: 0;
   height: 100%;
   overflow: hidden;
-  touch-action: none;
+  touch-action: manipulation;
   overscroll-behavior: none;
   user-select: none;
 }
 
 #app {
   position: fixed;
-  inset: 0;
-  height: 100dvh;
+  top: var(--vv-top, 0px);
+  left: var(--vv-left, 0px);
+  width: var(--vv-w, 100%);
+  height: var(--vv-h, 100dvh);
 }
 
 #view {
@@ -399,6 +401,7 @@ body {
   color: #2a241c;
   font: 600 18px/1.35 system-ui, sans-serif;
   padding: 12px 16px;
+  touch-action: manipulation;
 }
 
 body.bare #topbar,
@@ -420,12 +423,31 @@ body.bare #floaters {
   }
 
   #stick {
-    width: 104px;
-    height: 104px;
+    width: 96px;
+    height: 96px;
   }
 
   .skill {
-    width: 54px;
-    height: 54px;
+    width: 52px;
+    height: 52px;
+  }
+
+  #role-switch {
+    bottom: calc(76px + var(--safe-bottom));
+  }
+
+  #role-switch button {
+    width: 48px;
+    height: 48px;
+  }
+
+  #role-picker {
+    gap: 8px;
+  }
+
+  #role-picker button {
+    min-height: 48px;
+    padding: 8px 12px;
+    font-size: 16px;
   }
 }

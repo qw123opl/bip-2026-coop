@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview --host",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test test/bench.test.ts test/bench-touch.test.ts"
+    "test": "tsx --test test/bench.test.ts test/bench-touch.test.ts test/game-touch.test.ts"
   },
   "dependencies": {
     "@bip/shared": "*",
