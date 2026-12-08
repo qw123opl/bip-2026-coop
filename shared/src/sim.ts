@@ -556,6 +556,7 @@ function castBuilder(state: SimState, targets: number[], caster: Actor, fx: FxEv
     return IMPACT.none;
   }
   if (state.cells[first]?.t === "magma") {
+    if (playerCoversCell(state, first)) return IMPACT.none;
     const magma = state.cells[first];
     const thick = inHandoff(magma.born, state.tick);
     state.cells[first] = { t: "obsidian", thick };
@@ -1099,6 +1100,7 @@ function centerBurn(state: SimState, x: number, z: number): boolean {
   const index = cellIndexAt(x, z);
   if (index === null) return false;
   const cell = state.cells[index];
+  if (cell?.t === "magma") return true;
   return openCell(cell) && cell.fire !== null;
 }
 

@@ -38,6 +38,16 @@ test("wall, rubble, magma, then obsidian follow one another on the aimed cell", 
   assert.equal(state.cells[cell]?.t, "obsidian");
 });
 
+test("a teammate standing on magma can walk away after the press", () => {
+  let state = addActor(createMatch(), actor("b", 0.5, 0.5, FACE_X, "builder"));
+  state = addActor(state, actor("e", 1.5, 0.5, FACE_X, "ember"));
+  state.cells[indexAt(1.5, 0.5)] = { t: "magma", heat: MAGMA_HEAT, bank: 0, born: state.tick, by: "e" };
+  state = resolve(state, [cmd("b", 1.5, 0.5)]);
+  const startZ = actorById(state, "e").z;
+  for (let i = 0; i < 20; i += 1) state = step(state, [{ id: "e", moveX: 0, moveZ: 1, cast: false }]);
+  assert.ok(actorById(state, "e").z > startZ + 1);
+});
+
 test("shatter on open ground leaves every cell and drops no rubble", () => {
   let state = addActor(createMatch(), actor("s", 0.5, 0.5, FACE_X, "shatter"));
   const before = state.cells.map((cell) => cell.t);

@@ -161,6 +161,22 @@ test("funnel pays a bonus only when a builder wall pushes or blocks a minion int
   assert.equal(COMBO_LABEL.funnel, "漏斗");
 });
 
+test("a wall push into magma still pays the funnel bonus", () => {
+  let state = addActor(createMatch(), actor("b", 0.5, 0.05, FACE_Z, "builder"));
+  state.cells[indexAt(0.5, 2.5)] = { t: "magma", heat: 100, bank: 0, born: state.tick, by: "e" };
+  placeMinion(state, 1, 0.5, 1.5);
+  const hp = minion(state, 1).hp;
+  state = windup(state, [cmd("b", 0, 0, true)]);
+  let found = false;
+  for (let i = 0; i < KNOCK_TICKS + 2; i += 1) {
+    const result = simulateTick(state, []);
+    state = result.state;
+    if (result.fx.some((event) => event.kind === "funnel")) found = true;
+  }
+  assert.equal(found, true);
+  assert.equal(minion(state, 1).hp, hp - FUNNEL_DAMAGE);
+});
+
 test("a wall still pushes a stunned minion out of the new wall", () => {
   let state = addActor(createMatch(), actor("b", 0.5, 0.05, FACE_Z, "builder"));
   placeMinion(state, 1, 0.5, 1.5);
