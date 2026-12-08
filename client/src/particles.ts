@@ -1,4 +1,4 @@
-import { BoxGeometry, Color, InstancedMesh, MeshBasicMaterial, Object3D, type Scene } from "three";
+import { BoxGeometry, Color, InstancedMesh, MeshBasicMaterial, Object3D } from "three";
 import { PARTICLE_CAP } from "@bip/shared";
 
 export type Burst = "debris" | "spark" | "dust" | "flash" | "ink";
@@ -14,11 +14,13 @@ const STYLES: Record<Burst, Style> = {
 };
 
 const DUST_PUFF: Style = { colors: [0xe4d5c0, 0xcbb892], count: 1, speed: 0.35, lift: 0.5, life: 0.35, size: 0.12, gravity: 0 };
+const MUD_DRIP: Style = { colors: [0x5a3a18, 0x6a4a22], count: 1, speed: 0.15, lift: 0.35, life: 0.7, size: 0.1, gravity: 4 };
 
 /** A fixed ring of PARTICLE_CAP instanced cubes. New particles overwrite the oldest. */
-export function createParticles(scene: Scene): {
-  burst: (kind: Burst, x: number, y: number, z: number) => void;
+export function createParticles(scene: Object3D): {
+  burst: (kind: Burst, x: number, y: number, z: number, bias?: { x: number; z: number }) => void;
   puff: (x: number, z: number) => void;
+  drip: (x: number, z: number) => void;
   step: (dt: number) => void;
 } {
   const mesh = new InstancedMesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial({ color: 0xffffff }), PARTICLE_CAP);
@@ -40,11 +42,14 @@ export function createParticles(scene: Scene): {
   for (let i = 0; i < PARTICLE_CAP; i += 1) mesh.setColorAt(i, tint);
 
   return {
-    burst(kind, x, y, z) {
-      emit(STYLES[kind], x, y, z);
+    burst(kind, x, y, z, bias) {
+      emit(STYLES[kind], x, y, z, bias);
     },
     puff(x, z) {
       emit(DUST_PUFF, x, 0.24, z);
+    },
+    drip(x, z) {
+      emit(MUD_DRIP, x, 0.35, z);
     },
     step(dt) {
       for (let i = 0; i < PARTICLE_CAP; i += 1) {
@@ -66,7 +71,7 @@ export function createParticles(scene: Scene): {
     },
   };
 
-  function emit(style: Style, x: number, y: number, z: number): void {
+  function emit(style: Style, x: number, y: number, z: number, bias?: { x: number; z: number }): void {
     for (let n = 0; n < style.count; n += 1) {
       const i = next;
       next = (next + 1) % PARTICLE_CAP;
@@ -75,9 +80,15 @@ export function createParticles(scene: Scene): {
       px[i] = x;
       py[i] = y;
       pz[i] = z;
-      vx[i] = Math.sin(angle) * speed;
+      if (bias) {
+        const side = (n / style.count - 0.5) * 0.8;
+        vx[i] = bias.x * speed + -bias.z * side;
+        vz[i] = bias.z * speed + bias.x * side;
+      } else {
+        vx[i] = Math.sin(angle) * speed;
+        vz[i] = Math.cos(angle) * speed;
+      }
       vy[i] = style.lift * (0.7 + Math.random() * 0.5);
-      vz[i] = Math.cos(angle) * speed;
       age[i] = 0;
       life[i] = style.life * (0.8 + Math.random() * 0.4);
       size[i] = style.size;

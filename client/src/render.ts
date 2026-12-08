@@ -4,6 +4,8 @@ import {
   CircleGeometry,
   Color,
   ConeGeometry,
+  CylinderGeometry,
+  OctahedronGeometry,
   DirectionalLight,
   Group,
   HemisphereLight,
@@ -15,10 +17,10 @@ import {
   Object3D,
   PerspectiveCamera,
   Plane,
-  PlaneGeometry,
   Raycaster,
   RingGeometry,
   Scene,
+  SphereGeometry,
   SRGBColorSpace,
   TorusGeometry,
   Vector2,
@@ -35,7 +37,9 @@ import {
   MAX_PLAYERS,
   MINION_SPEED,
   SHAKE,
+  TERRAIN_SHAPE,
   TICK_DT,
+  magmaLook,
   type AimPoint,
   type CastView,
   type FxKind,
@@ -49,16 +53,13 @@ import {
   FIRE,
   FIRE_CORE,
   LAVA,
-  LAVA_CORE,
   LAVA_POOL,
   INK,
-  IVORY,
   OCHRE,
   RIM_FLASH,
   SKY,
   VOID,
   VEST,
-  WALL,
   WALL_LIT,
   WOOD,
   YELLOW,
@@ -104,6 +105,7 @@ export function createWorld(canvas: HTMLCanvasElement): {
   frame: (dt: number, view: RenderFrame, preview: readonly number[]) => void;
   groundAt: (clientX: number, clientY: number) => AimPoint | null;
   setReducedShake: (reduced: boolean) => void;
+  setSilhouette: (on: boolean) => void;
   dispose: () => void;
 } {
   const scene = new Scene();
@@ -127,17 +129,21 @@ export function createWorld(canvas: HTMLCanvasElement): {
   sun.position.set(8, 18, 10);
   scene.add(hemi, sun);
 
-  buildScenery(scene);
-  const terrain = createTerrain(scene);
-  const veil = createVeil(scene);
-  const marks = createCellMarks(scene);
+  const playfield = new Group();
+  scene.add(playfield);
+  buildScenery(playfield);
+  const terrain = createTerrain(playfield);
+  const veil = createVeil(playfield);
+  const marks = createCellMarks(playfield);
+  const streams = createStreams(playfield);
+  const rings = createRings(playfield);
   const boss = createBoss();
   boss.group.visible = false;
-  scene.add(boss.group);
-  const particles = createParticles(scene);
-  const minions = createMinions(scene, particles.puff);
-  const telegraph = createTelegraph(scene);
-  const minionDiscs = Array.from({ length: ENEMY_CAP }, () => createTelegraph(scene));
+  playfield.add(boss.group);
+  const particles = createParticles(playfield);
+  const minions = createMinions(playfield, particles.puff, particles.drip);
+  const telegraph = createTelegraph(playfield);
+  const minionDiscs = Array.from({ length: ENEMY_CAP }, () => createTelegraph(playfield));
   const avatars = createAvatars(scene);
   const floaters = createFloaters();
   const flashes = new Map<number, number>();
@@ -159,6 +165,7 @@ export function createWorld(canvas: HTMLCanvasElement): {
   let heldPose = false;
   let viewW = 0;
   let viewH = 0;
+  let silhouette = false;
   const abort = new AbortController();
 
   resize();
@@ -175,7 +182,7 @@ export function createWorld(canvas: HTMLCanvasElement): {
         viewH = height;
         resize();
       }
-      const stop = noteFx(view, flashes, floaters, particles.burst, now);
+      const stop = noteFx(view, flashes, floaters, particles.burst, rings.pulse, now);
       if (stop > 0 && (now >= stopUntil || stop > stopMs)) {
         stopUntil = now + stop;
         stopMs = stop;
@@ -188,17 +195,19 @@ export function createWorld(canvas: HTMLCanvasElement): {
           shakeUntil = now + SHAKE_MS;
         }
       }
-      terrain.sync(view.tiles, flashes, now, view.pure, view.warn);
+      terrain.sync(view.tiles, view.rise, view.heat, flashes, now, view.pure, view.warn);
       veil.sync(view.rifts, view.tiles, view.pure, now);
-      marks.sync(view.casts, preview, now);
+      marks.sync(view.casts, preview, view.players, now);
+      streams.sync(view.casts, preview, view.players);
       telegraph.sync(view.boss?.alive ? view.boss.windup : null);
       for (let i = 0; i < minionDiscs.length; i += 1) minionDiscs[i]?.sync(view.minions[i]?.windup ?? null);
       if (!heldPose || now >= stopUntil) {
         syncBoss(boss, view.boss, camera);
-        minions.sync(view.minions);
-        syncAvatars(avatars, view.players);
+        minions.sync(view.minions, now, rings.pulse);
+        syncAvatars(avatars, view.players, view.casts, preview, now);
         heldPose = now < stopUntil;
       }
+      rings.step(now);
       particles.step(visualDt);
       const me = view.players.find((player) => player.local);
       const focusX = me?.x ?? 0;
@@ -241,6 +250,13 @@ export function createWorld(canvas: HTMLCanvasElement): {
     setReducedShake(reduced) {
       reducedShake = reduced;
     },
+    setSilhouette(on) {
+      if (on === silhouette) return;
+      silhouette = on;
+      playfield.visible = !on;
+      scene.background = new Color(on ? 0xb5b8bc : SKY);
+      for (const avatar of avatars) avatar.hero.setSilhouette(on);
+    },
     dispose() {
       abort.abort();
       floaters.clear();
@@ -270,7 +286,15 @@ function createAvatars(scene: Scene): Avatar[] {
   return avatars;
 }
 
-function syncAvatars(avatars: Avatar[], players: RenderFrame["players"]): void {
+const castClock = new Map<string, number>();
+
+function syncAvatars(
+  avatars: Avatar[],
+  players: RenderFrame["players"],
+  casts: readonly CastView[],
+  preview: readonly number[],
+  now: number,
+): void {
   const byId = new Map<string, Avatar>();
   for (const avatar of avatars) {
     const id = avatar.hero.group.userData.id as string | undefined;
@@ -289,10 +313,22 @@ function syncAvatars(avatars: Avatar[], players: RenderFrame["players"]): void {
       avatar.hero.group.visible = true;
     }
     avatar.hero.setRole(player.role);
-    avatar.hero.setCasting(player.skill !== 0);
-    avatar.hero.ring.visible = player.local;
+    avatar.hero.setTeam(player.color);
+    const cast = casts.find((item) => item.id === player.id);
+    let phase = 0;
+    if (player.skill !== 0) {
+      const started = castClock.get(player.id) ?? now;
+      if (!castClock.has(player.id)) castClock.set(player.id, started);
+      const elapsed = now - started;
+      phase = elapsed < 480 ? Math.min(1, elapsed / 480) : 0.4;
+    } else {
+      castClock.delete(player.id);
+      if (player.local && preview.length > 0) phase = 0.22;
+    }
+    avatar.hero.setPose(phase);
+    avatar.hero.ring.visible = player.local && avatar.hero.group.userData.silhouette !== true;
     avatar.hero.group.position.set(player.x, FLOOR_Y, player.z);
-    avatar.hero.group.rotation.y = player.yaw;
+    avatar.hero.group.rotation.y = facing(player, cast, preview);
   }
 
   for (const avatar of avatars) {
@@ -305,9 +341,23 @@ function syncAvatars(avatars: Avatar[], players: RenderFrame["players"]): void {
   }
 }
 
-function createTerrain(scene: Scene): {
+function facing(
+  player: RenderFrame["players"][number],
+  cast: CastView | undefined,
+  preview: readonly number[],
+): number {
+  if (cast) return Math.atan2(cast.x - player.x, cast.z - player.z);
+  const cell = player.local ? preview[preview.length - 1] : undefined;
+  if (cell === undefined) return player.yaw;
+  const center = cellCenter(cell);
+  return Math.atan2(center.x - player.x, center.z - player.z);
+}
+
+function createTerrain(scene: Object3D): {
   sync: (
     tiles: RenderFrame["tiles"],
+    rise: readonly number[],
+    heat: readonly number[],
     flashes: Map<number, number>,
     now: number,
     pure: readonly number[],
@@ -315,25 +365,60 @@ function createTerrain(scene: Scene): {
   ) => void;
 } {
   const flat = lambert(0xffffff);
-  const cap = batch(new BoxGeometry(0.94, 0.1, 0.94), flat);
-  const wall = batch(new BoxGeometry(0.76, 1.02, 0.76), flat);
+  const groundShape = TERRAIN_SHAPE.ground;
+  const wallShape = TERRAIN_SHAPE.wall;
+  const rubbleShape = TERRAIN_SHAPE.rubble;
+  const shellShape = TERRAIN_SHAPE.shell;
+  const obsidianShape = TERRAIN_SHAPE.obsidian;
+  const thickShape = TERRAIN_SHAPE.obsidianThick;
+  const spikeShape = TERRAIN_SHAPE.obsidianRubble;
+  const cap = batch(new BoxGeometry(groundShape.span, groundShape.height, groundShape.span), flat);
+  const wall = batch(new BoxGeometry(wallShape.span, wallShape.height, wallShape.span), flat);
   const plank = batch(plankGeometry(), flat);
   const well = batch(wellWalls(), flat);
   const pitFloor = batch(new BoxGeometry(0.72, 0.06, 0.72), basic(VOID));
   const rim = batch(rimGeometry(), basic(0xffffff));
   const fireOuter = batch(new ConeGeometry(0.28, 0.42, 7), basic(0xffffff));
   const fireCore = batch(new ConeGeometry(0.14, 0.5, 6), basic(0xffffff));
-  const lavaPool = batch(new BoxGeometry(0.72, 0.08, 0.72), basic(0xffffff));
-  const rubble = batch(new BoxGeometry(0.46, 0.22, 0.46), flat);
-  const mud = batch(new BoxGeometry(0.78, 0.08, 0.78), flat);
-  const obsidian = batch(new BoxGeometry(0.86, 1.28, 0.86), flat);
-  const obsidianThick = batch(new BoxGeometry(1.02, 1.62, 1.02), flat);
-  scene.add(cap, wall, plank, well, pitFloor, rim, fireOuter, fireCore, lavaPool, rubble, mud, obsidian, obsidianThick);
+  const lavaPool = batch(new BoxGeometry(0.86, 0.06, 0.86), basic(0xffffff));
+  const rubble = batch(new BoxGeometry(rubbleShape.span, rubbleShape.height, rubbleShape.span * 0.72), flat);
+  const spike = batch(new ConeGeometry(spikeShape.span * 0.45, spikeShape.height, 5), flat);
+  const shell = batch(new BoxGeometry(shellShape.span, shellShape.height, shellShape.span), flat);
+  const shellLip = batch(rimGeometry(), flat);
+  const mudLump = batch(new SphereGeometry(0.16, 6, 5), flat);
+  const sprout = batch(new ConeGeometry(0.07, 0.4, 5), flat);
+  const obsidian = batch(new BoxGeometry(obsidianShape.span, obsidianShape.height, obsidianShape.span), flat);
+  const obsidianThick = batch(new BoxGeometry(thickShape.span, thickShape.height, thickShape.span), flat);
+  const thickRim = batch(rimGeometry(), basic(0xffffff));
+  scene.add(
+    cap,
+    wall,
+    plank,
+    well,
+    pitFloor,
+    rim,
+    fireOuter,
+    fireCore,
+    lavaPool,
+    rubble,
+    spike,
+    shell,
+    shellLip,
+    mudLump,
+    sprout,
+    obsidian,
+    obsidianThick,
+    thickRim,
+  );
   const dummy = new Object3D();
   const tint = new Color();
+  const prev = new Uint8Array(CELL_COUNT);
+  const igniteAt = new Float64Array(CELL_COUNT);
+  const quenchAt = new Float64Array(CELL_COUNT);
+  let primed = false;
 
   return {
-    sync(tiles, flashes, now, pure, warn) {
+    sync(tiles, rise, heat, flashes, now, pure, warn) {
       const pureSet = new Set(pure);
       const warnSet = new Set(warn);
       let capN = 0;
@@ -345,13 +430,21 @@ function createTerrain(scene: Scene): {
       let fireN = 0;
       let lavaN = 0;
       let rubbleN = 0;
-      let mudN = 0;
+      let spikeN = 0;
+      let shellN = 0;
+      let lipN = 0;
+      let lumpN = 0;
+      let sproutN = 0;
       let obsidianN = 0;
       let thickN = 0;
+      let thickRimN = 0;
       const blink = Math.floor(now / 140) % 2 === 0;
       const count = Math.min(tiles.length, CELL_COUNT);
       for (let n = 0; n < count; n += 1) {
-        const tile = tiles[n];
+        const tile = tiles[n] ?? 0;
+        if (primed && (prev[n] === 12 || prev[n] === 13) && tile === 14) igniteAt[n] = now;
+        if (primed && prev[n] === 14 && (tile === 16 || tile === 17)) quenchAt[n] = now;
+        prev[n] = tile;
         const place = cellCenter(n);
         const lit = (flashes.get(n) ?? 0) > now;
         const pitTile = tile === 1 || tile === 3 || tile === 5 || tile === 6 || tile === 7 || tile === 8;
@@ -362,31 +455,87 @@ function createTerrain(scene: Scene): {
         const shellTile = tile === 15;
         const mudTile = tile === 18;
         const warn = tile === 6 || tile === 7 || tile === 8 || tile === 11;
-        if (tile === 0 || tile === 4 || tile === 9 || rubbleTile || shellTile || mudTile) {
-          const ground = mudTile ? 0x6a4a22 : shellTile ? 0x4e565c : lit ? 0xf6f1e8 : 0xe4d5c0;
+        if (tile === 0 || tile === 4 || tile === 9 || rubbleTile || mudTile) {
+          const ground = mudTile ? 0x6a4a22 : lit ? 0xf6f1e8 : 0xe4d5c0;
           const tinted = warnSet.has(n) ? pulseHex(ground, 0x9a3412, now, n) : pureSet.has(n) ? mixHex(ground, 0xc5d7b2, 0.42) : ground;
-          stamp(cap, capN, place.x, 0.08, place.z, tinted, 1, dummy, tint);
+          stamp(cap, capN, place.x, groundShape.height / 2, place.z, tinted, 1, dummy, tint);
           capN += 1;
         }
-        if (rubbleTile) {
-          stamp(rubble, rubbleN, place.x, 0.24, place.z, tile === 13 ? 0x2c2826 : 0x8d8478, 1, dummy, tint);
-          rubbleN += 1;
+        if (pureSet.has(n) && !pitTile && tile !== 2 && tile !== 16 && tile !== 17) {
+          for (const [ox, oz] of LUMPS) {
+            stamp(sprout, sproutN, place.x + ox * 1.4, 0.2, place.z + oz * 1.4, 0x86efac, 1, dummy, tint);
+            sproutN += 1;
+          }
+        }
+        if (tile === 12) {
+          for (let lump = 0; lump < rubbleShape.lumps; lump += 1) {
+            const ox = (lump - 1) * 0.18;
+            const oz = (lump === 1 ? 0.12 : -0.08);
+            const hotRubble = (heat[n] ?? 0) > 20;
+            stamp(
+              rubble,
+              rubbleN,
+              place.x + ox,
+              rubbleShape.height * 0.45,
+              place.z + oz,
+              hotRubble ? 0xc2410c : 0x8d8478,
+              0.72 + lump * 0.16,
+              dummy,
+              tint,
+              lump,
+            );
+            rubbleN += 1;
+          }
+        }
+        if (tile === 13) {
+          stamp(spike, spikeN, place.x, spikeShape.height / 2, place.z, 0x1c1917, 1, dummy, tint, 0.4);
+          stamp(spike, spikeN + 1, place.x + 0.16, spikeShape.height * 0.28, place.z - 0.1, 0x2c2826, 0.65, dummy, tint, -0.6);
+          spikeN += 2;
+        }
+        if (shellTile) {
+          stamp(shell, shellN, place.x, shellShape.height / 2, place.z, 0x9aa7b0, 1, dummy, tint);
+          shellN += 1;
+          stamp(shellLip, lipN, place.x, shellShape.lip, place.z, 0x2e353b, 1, dummy, tint);
+          lipN += 1;
         }
         if (mudTile) {
-          stamp(mud, mudN, place.x, 0.2, place.z, 0x5a2d6b, 1, dummy, tint);
-          mudN += 1;
+          for (let lump = 0; lump < 4; lump += 1) {
+            const spot = LUMPS[lump] ?? LUMPS[0];
+            stamp(mudLump, lumpN, place.x + (spot?.[0] ?? 0), 0.16, place.z + (spot?.[1] ?? 0), lump % 2 ? 0x5a3a18 : 0x6d4a28, 0.7 + (lump % 3) * 0.2, dummy, tint);
+            lumpN += 1;
+          }
         }
+        const quench = quenchAt[n] ?? 0;
+        const quenching = quench > 0 && now - quench < 650;
+        const grown = quenching ? Math.min(1, (now - quench) / 650) : 1;
         if (tile === 16) {
-          stamp(obsidian, obsidianN, place.x, 0.72, place.z, 0x1c1917, 1, dummy, tint);
+          stamp(obsidian, obsidianN, place.x, (obsidianShape.height * grown) / 2, place.z, 0x1c1917, grown, dummy, tint);
           obsidianN += 1;
+          if ((heat[n] ?? 0) > 0) {
+            stamp(fireOuter, fireN, place.x, obsidianShape.height * grown + 0.28, place.z, 0xff5a1f, 1.4, dummy, tint, 0, 0.45, 0.45);
+            fireN += 1;
+          }
         }
         if (tile === 17) {
-          stamp(obsidianThick, thickN, place.x, 0.9, place.z, 0x0c0a09, 1, dummy, tint);
+          stamp(obsidianThick, thickN, place.x, (thickShape.height * grown) / 2, place.z, 0x0c0a09, grown, dummy, tint);
           thickN += 1;
+          stamp(thickRim, thickRimN, place.x, thickShape.height * grown * 0.94, place.z, 0xfff1c2, 1, dummy, tint, 0, 1.85, 1.85);
+          thickRimN += 1;
         }
         if (tile === 2) {
-          const wallColor = lit ? WALL_LIT : WALL;
-          stamp(wall, wallN, place.x, 0.58, place.z, warnSet.has(n) ? pulseHex(wallColor, 0x9a3412, now, n) : wallColor, 1, dummy, tint);
+          const wallColor = lit ? WALL_LIT : 0x5c6a60;
+          const lift = rise[n] ?? 1;
+          stamp(
+            wall,
+            wallN,
+            place.x,
+            (wallShape.height * lift) / 2,
+            place.z,
+            warnSet.has(n) ? pulseHex(wallColor, 0x9a3412, now, n) : wallColor,
+            Math.max(lift, 0.04),
+            dummy,
+            tint,
+          );
           wallN += 1;
         }
         if (plankTile) {
@@ -403,19 +552,34 @@ function createTerrain(scene: Scene): {
           stamp(rim, rimN, place.x, 0.2, place.z, RIM_FLASH, 1, dummy, tint);
           rimN += 1;
         }
-        if (fireTile || lavaTile) {
+        if (fireTile) {
           const flick = 0.9 + 0.12 * Math.sin(now * 0.01 + n);
-          const y = lavaTile ? (plankTile ? 0.34 : 0.22) : plankTile ? 0.52 : 0.44;
-          stamp(fireOuter, fireN, place.x, y, place.z, lavaTile ? LAVA : FIRE, lavaTile ? 0.55 : flick, dummy, tint);
-          stamp(fireCore, fireN, place.x, y + 0.04, place.z, lavaTile ? LAVA_CORE : FIRE_CORE, flick, dummy, tint);
+          const y = plankTile ? 0.52 : 0.44;
+          stamp(fireOuter, fireN, place.x, y, place.z, FIRE, flick, dummy, tint);
+          stamp(fireCore, fireN, place.x, y + 0.04, place.z, FIRE_CORE, flick, dummy, tint);
+          fireN += 1;
+        }
+        if (lavaTile || quenching) {
+          const look = tile === 14 ? magmaLook(heat[n] ?? 0) : { color: quenching ? 0x2a0908 : LAVA, plume: quenching ? 0.7 : 0.45 };
+          let plume = look.plume;
+          const litAt = igniteAt[n] ?? 0;
+          if (litAt > 0 && now - litAt < 420) plume *= (now - litAt) / 420;
+          if (quenching) plume *= 1 - (now - quench) / 650;
+          const narrow = plume > 0.45 ? 0.32 : 1.15;
+          const flame = plume > 0.45 ? 0xffb020 : look.color;
+          stamp(fireOuter, fireN, place.x, plume * 0.85, place.z, flame, plume / 0.26, dummy, tint, 0, narrow, narrow);
+          stamp(fireCore, fireN, place.x, plume * 0.7, place.z, 0xfff6d0, plume / 0.34, dummy, tint, 0, narrow * 0.45, narrow * 0.45);
           fireN += 1;
         }
         if (lavaTile) {
-          const pool = warnSet.has(n) ? pulseHex(LAVA_POOL, 0x9a3412, now, n) : LAVA_POOL;
-          stamp(lavaPool, lavaN, place.x, plankTile ? 0.26 : 0.14, place.z, pool, 1, dummy, tint);
+          const look = tile === 14 ? magmaLook(heat[n] ?? 0) : { color: LAVA_POOL, plume: 0 };
+          const pool = warnSet.has(n) ? pulseHex(look.color, 0x9a3412, now, n) : look.color;
+          const poolWide = look.plume > 0.45 ? 0.42 : 1;
+          stamp(lavaPool, lavaN, place.x, plankTile ? 0.22 : 0.08, place.z, pool, 1, dummy, tint, 0, poolWide, poolWide);
           lavaN += 1;
         }
       }
+      primed = true;
       commit(cap, capN);
       commit(wall, wallN);
       commit(plank, plankN);
@@ -426,12 +590,24 @@ function createTerrain(scene: Scene): {
       commit(fireCore, fireN);
       commit(lavaPool, lavaN);
       commit(rubble, rubbleN);
-      commit(mud, mudN);
+      commit(spike, spikeN);
+      commit(shell, shellN);
+      commit(shellLip, lipN);
+      commit(mudLump, lumpN);
+      commit(sprout, sproutN);
       commit(obsidian, obsidianN);
       commit(obsidianThick, thickN);
+      commit(thickRim, thickRimN);
     },
   };
 }
+
+const LUMPS: ReadonlyArray<readonly [number, number]> = [
+  [-0.22, -0.12],
+  [0.2, -0.16],
+  [-0.08, 0.2],
+  [0.18, 0.14],
+];
 
 function mixHex(from: number, to: number, amount: number): number {
   const ar = (from >> 16) & 255;
@@ -451,7 +627,7 @@ function pulseHex(from: number, to: number, now: number, salt: number): number {
   return mixHex(from, to, wave);
 }
 
-function createVeil(scene: Scene): {
+function createVeil(scene: Object3D): {
   sync: (rifts: RenderFrame["rifts"], tiles: RenderFrame["tiles"], pure: readonly number[], now: number) => void;
 } {
   const flat = lambert(0xffffff);
@@ -479,18 +655,40 @@ function createVeil(scene: Scene): {
           const tile = tiles[index];
           if (tile === 16 || tile === 17) continue;
           const place = cellCenter(index);
+          const shape = rift.sealed ? TERRAIN_SHAPE.riftSealed : rift.size === "large" ? TERRAIN_SHAPE.riftLarge : TERRAIN_SHAPE.riftSmall;
           const yaw = rift.size === "large" ? 0.4 : 0.9;
-          dummy.position.set(place.x, 0.16, place.z);
+          dummy.position.set(place.x, rift.sealed ? 0.16 : shape.height / 2, place.z);
           dummy.rotation.set(0, yaw, 0);
-          dummy.scale.set(1, 1, 1);
+          dummy.scale.set(
+            rift.sealed ? 2.6 : shape.span / 0.28,
+            rift.sealed ? 3.2 : 1,
+            rift.sealed ? 0.7 : rift.size === "large" ? 1.35 : 0.72,
+          );
           dummy.updateMatrix();
           crack.setMatrixAt(crackN, dummy.matrix);
-          crack.setColorAt(crackN, tint.setHex(rift.sealed ? 0x3f3a36 : 0x2a1020));
+          crack.setColorAt(crackN, tint.setHex(rift.sealed ? 0xe7dfd2 : 0x2a1020));
           crackN += 1;
-          if (rift.sealed) continue;
-          dummy.position.set(place.x, 0.42, place.z);
+          if (rift.size === "large" && !rift.sealed) {
+            dummy.rotation.set(0, yaw + Math.PI / 2, 0);
+            dummy.updateMatrix();
+            crack.setMatrixAt(crackN, dummy.matrix);
+            crack.setColorAt(crackN, tint.setHex(0x2a1020));
+            crackN += 1;
+          }
+          if (rift.sealed) {
+            dummy.position.set(place.x, 0.16, place.z);
+            dummy.rotation.set(0, yaw + Math.PI / 2, 0);
+            dummy.scale.set(2.6, 3.2, 0.7);
+            dummy.updateMatrix();
+            crack.setMatrixAt(crackN, dummy.matrix);
+            crack.setColorAt(crackN, tint.setHex(0xf4efe4));
+            crackN += 1;
+            continue;
+          }
+          const glowScale = (rift.warning ? 1.45 : 1) * pulse * (rift.size === "large" ? 1.4 : 0.75);
+          dummy.position.set(place.x, 0.28 + shape.height, place.z);
           dummy.rotation.set(0, 0, 0);
-          dummy.scale.set(pulse, pulse, pulse);
+          dummy.scale.set(glowScale, glowScale, glowScale);
           dummy.updateMatrix();
           glow.setMatrixAt(glowN, dummy.matrix);
           glow.setColorAt(glowN, tint.setHex(rift.warning ? 0xc2410c : 0x7c3aed));
@@ -550,25 +748,41 @@ function rimGeometry(): TorusGeometry {
 }
 
 function createMinions(
-  scene: Scene,
+  scene: Object3D,
   puff: (x: number, z: number) => void,
-): { sync: (minions: RenderFrame["minions"]) => void } {
+  drip: (x: number, z: number) => void,
+): {
+  sync: (
+    minions: RenderFrame["minions"],
+    now: number,
+    pulse: (x: number, z: number, color: number, radius: number) => void,
+  ) => void;
+} {
   const kinds = {
     grunt: figureBatches(scene, createMinion()),
     rhino: figureBatches(scene, createRhino()),
     ooze: figureBatches(scene, createOoze()),
   };
-  const line = new InstancedMesh(new BoxGeometry(0.16, 0.05, 1), basic(0xc2410c), ENEMY_CAP);
-  line.frustumCulled = false;
-  line.count = 0;
-  scene.add(line);
+  const line = new InstancedMesh(new BoxGeometry(0.36, 0.08, 1), basic(0xff9a3c), ENEMY_CAP);
+  const fill = new InstancedMesh(new BoxGeometry(0.22, 0.08, 1), basic(0xfff3c4), ENEMY_CAP);
+  const tip = new InstancedMesh(new ConeGeometry(0.2, 0.42, 4), basic(0xffe14a), ENEMY_CAP);
+  const star = new InstancedMesh(new OctahedronGeometry(0.18, 0), basic(0xffe14a), ENEMY_CAP);
+  for (const mesh of [line, fill, tip, star]) {
+    mesh.frustumCulled = false;
+    mesh.count = 0;
+    scene.add(mesh);
+  }
   const white = new Color(0xffffff);
   const ash = new Color(0xb8b2aa);
-  const lineTint = new Color(0xc2410c);
+  const lineTint = new Color(0xff9a3c);
+  const fillTint = new Color(0xfff3c4);
   const last = new Map<number, { x: number; z: number }>();
+  const hurtUntil = new Map<number, number>();
+  const wasStun = new Map<number, boolean>();
+  const dripped = new Map<number, number>();
   const dummy = new Object3D();
   return {
-    sync(minions) {
+    sync(minions, now, pulse) {
       const shown = minions.slice(0, ENEMY_CAP);
       for (const minion of shown) {
         const prev = last.get(minion.id);
@@ -578,17 +792,30 @@ function createMinions(
       }
       for (const kind of ["grunt", "rhino", "ooze"] as const) {
         const group = shown.filter((minion) => (minion.kind ?? "grunt") === kind);
+        const bulk = kind === "rhino" ? 1.45 : kind === "ooze" ? 1.25 : 0.88;
+        for (const minion of group) {
+          if (minion.pose === "stun" && !wasStun.get(minion.id)) {
+            hurtUntil.set(minion.id, now + 240);
+            pulse(minion.x, minion.z, 0xfff6d0, 1.6);
+          }
+          wasStun.set(minion.id, minion.pose === "stun");
+          if (kind === "ooze" && !minion.ash && now - (dripped.get(minion.id) ?? 0) > 420) {
+            dripped.set(minion.id, now);
+            drip(minion.x, minion.z);
+          }
+        }
         for (const { mesh, tint } of kinds[kind]) {
           group.forEach((minion, index) => {
-            const pitch = minion.pose === "windup" ? 0.7 : minion.pose === "charge" ? 0.2 : 0;
+            const pitch = minion.ash ? 1.25 : minion.pose === "windup" ? 0.5 : minion.pose === "charge" ? 0.2 : 0;
             dummy.position.set(minion.x, minion.ash ? 0.08 : FLOOR_Y, minion.z);
             dummy.rotation.order = "YXZ";
             dummy.rotation.set(pitch, minion.yaw, 0);
-            const squat = minion.ash ? 0.35 : minion.pose === "stun" ? 0.72 : 1;
-            dummy.scale.set(minion.ash ? 0.7 : 1, squat, minion.ash ? 0.7 : 1);
+            const squat = minion.ash ? 0.5 : minion.pose === "stun" ? 0.72 : 1;
+            dummy.scale.set(bulk, bulk * squat, bulk * (minion.ash ? 1.6 : 1));
             dummy.updateMatrix();
             mesh.setMatrixAt(index, dummy.matrix);
-            mesh.setColorAt(index, minion.ash ? ash : minion.flash ? white : tint);
+            const hit = minion.flash && (minion.pose !== "stun" || now < (hurtUntil.get(minion.id) ?? 0));
+            mesh.setColorAt(index, minion.ash ? ash : hit ? white : tint);
           });
           mesh.count = group.length;
           mesh.visible = group.length > 0;
@@ -597,31 +824,58 @@ function createMinions(
         }
       }
       let lines = 0;
+      let stars = 0;
       for (const minion of shown) {
+        if (minion.pose === "stun" && stars < ENEMY_CAP) {
+          dummy.position.set(minion.x, 1.9, minion.z);
+          dummy.rotation.set(now * 0.008, now * 0.01, 0);
+          dummy.scale.setScalar(2.1);
+          dummy.updateMatrix();
+          star.setMatrixAt(stars, dummy.matrix);
+          star.setColorAt(stars, fillTint);
+          stars += 1;
+        } else if (minion.flash && !minion.ash && stars < ENEMY_CAP) {
+          dummy.position.set(minion.x, 1.15, minion.z);
+          dummy.rotation.set(0, now * 0.01, 0.4);
+          dummy.scale.setScalar(1.4);
+          dummy.updateMatrix();
+          star.setMatrixAt(stars, dummy.matrix);
+          star.setColorAt(stars, lineTint);
+          stars += 1;
+        }
         if (!minion.line || lines >= ENEMY_CAP) continue;
         const mark = minion.line;
-        dummy.position.set(
-          mark.x + Math.sin(mark.yaw) * mark.len * 0.5,
-          0.14,
-          mark.z + Math.cos(mark.yaw) * mark.len * 0.5,
-        );
+        const len = Math.max(mark.len, 0.2);
+        const filled = Math.max(len * (mark.fill ?? 1), 0.08);
+        dummy.position.set(mark.x + Math.sin(mark.yaw) * len * 0.5, 0.12, mark.z + Math.cos(mark.yaw) * len * 0.5);
         dummy.rotation.order = "XYZ";
         dummy.rotation.set(0, mark.yaw, 0);
-        dummy.scale.set(1, 1, Math.max(mark.len, 0.2));
+        dummy.scale.set(1, 1, len);
         dummy.updateMatrix();
         line.setMatrixAt(lines, dummy.matrix);
         line.setColorAt(lines, lineTint);
+        dummy.position.set(mark.x + Math.sin(mark.yaw) * filled * 0.5, 0.16, mark.z + Math.cos(mark.yaw) * filled * 0.5);
+        dummy.scale.set(1, 1, filled);
+        dummy.updateMatrix();
+        fill.setMatrixAt(lines, dummy.matrix);
+        fill.setColorAt(lines, fillTint);
+        dummy.position.set(mark.x + Math.sin(mark.yaw) * len, 0.16, mark.z + Math.cos(mark.yaw) * len);
+        dummy.rotation.set(Math.PI / 2, mark.yaw, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        tip.setMatrixAt(lines, dummy.matrix);
+        tip.setColorAt(lines, fillTint);
         lines += 1;
       }
-      line.count = lines;
-      line.visible = lines > 0;
-      line.instanceMatrix.needsUpdate = true;
-      if (line.instanceColor) line.instanceColor.needsUpdate = true;
+      commit(line, lines);
+      commit(fill, lines);
+      commit(tip, lines);
+      commit(star, stars);
     },
   };
 }
 
-function figureBatches(scene: Scene, proto: Group): Array<{ mesh: InstancedMesh; tint: Color }> {
+function figureBatches(scene: Object3D, proto: Group): Array<{ mesh: InstancedMesh; tint: Color }> {
   const batches = proto.children.flatMap((child) => {
     if (!(child instanceof Mesh)) return [];
     const source = child.material;
@@ -635,23 +889,25 @@ function figureBatches(scene: Scene, proto: Group): Array<{ mesh: InstancedMesh;
   return batches;
 }
 
-/** Player windup cells for everyone, plus this player's local aim preview. */
-function createCellMarks(scene: Scene): {
-  sync: (casts: readonly CastView[], preview: readonly number[], now: number) => void;
+/** Builder cells are an outline. Shatter cells are an arrow. Ember cells are a heat disc. */
+function createCellMarks(scene: Object3D): {
+  sync: (casts: readonly CastView[], preview: readonly number[], players: RenderFrame["players"], now: number) => void;
 } {
-  const square = new PlaneGeometry(0.86, 0.86);
-  square.rotateX(-Math.PI / 2);
-  const windup = new InstancedMesh(
-    square,
-    new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.62, depthWrite: false }),
+  const frame = frameGeometry();
+  const outline = new InstancedMesh(
+    frame,
+    new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false }),
     CELL_COUNT,
   );
-  const aim = new InstancedMesh(
-    square,
-    new MeshBasicMaterial({ color: IVORY, transparent: true, opacity: 0.42, depthWrite: false }),
+  const discGeo = new CircleGeometry(0.38, 16);
+  discGeo.rotateX(-Math.PI / 2);
+  const disc = new InstancedMesh(
+    discGeo,
+    new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false }),
     CELL_COUNT,
   );
-  for (const mesh of [windup, aim]) {
+  const arrow = new InstancedMesh(arrowGeometry(), basic(OCHRE), 8);
+  for (const mesh of [outline, disc, arrow]) {
     mesh.count = 0;
     mesh.frustumCulled = false;
     scene.add(mesh);
@@ -659,26 +915,54 @@ function createCellMarks(scene: Scene): {
   const dummy = new Object3D();
   const tint = new Color();
   return {
-    sync(casts, preview, now) {
+    sync(casts, preview, players, now) {
       const pulse = 0.82 + 0.18 * Math.sin(now * 0.03);
-      let n = 0;
-      for (const cast of casts) {
+      const me = players.find((player) => player.local);
+      const aimed: Array<{ role: Role; cells: readonly number[]; x: number; z: number }> = casts.map((cast) => ({
+        role: cast.role,
+        cells: cast.cells,
+        x: cast.x,
+        z: cast.z,
+      }));
+      if (me && preview.length > 0) aimed.push({ role: me.role, cells: preview, x: me.x, z: me.z });
+      let outlines = 0;
+      let discs = 0;
+      let arrows = 0;
+      for (const cast of aimed) {
         tint.setHex(CAST_TINT[cast.role]);
-        for (const cell of cast.cells) {
-          if (n >= CELL_COUNT) break;
-          place(windup, n, cell, pulse);
-          windup.setColorAt(n, tint);
-          n += 1;
+        if (cast.role === "builder") {
+          for (const cell of cast.cells) {
+            if (outlines >= CELL_COUNT) break;
+            place(outline, outlines, cell, pulse);
+            outline.setColorAt(outlines, tint);
+            outlines += 1;
+          }
+        } else if (cast.role === "ember") {
+          for (const cell of cast.cells) {
+            if (discs >= CELL_COUNT) break;
+            place(disc, discs, cell, 1);
+            disc.setColorAt(discs, tint);
+            discs += 1;
+          }
+        } else if (arrows < 8 && cast.cells.length > 0) {
+          const from = cellCenter(cast.cells[0] ?? 0);
+          const to = cellCenter(cast.cells[cast.cells.length - 1] ?? 0);
+          const dx = to.x - from.x;
+          const dz = to.z - from.z;
+          const len = Math.max(Math.hypot(dx, dz), 0.8);
+          dummy.position.set((from.x + to.x) / 2, MARK_Y, (from.z + to.z) / 2);
+          dummy.rotation.set(0, Math.atan2(dx, dz), 0);
+          dummy.scale.set(1, 1, len);
+          dummy.updateMatrix();
+          arrow.setMatrixAt(arrows, dummy.matrix);
+          arrow.setColorAt(arrows, tint);
+          arrows += 1;
         }
       }
-      commit(windup, n);
-      let m = 0;
-      for (const cell of preview) {
-        if (m >= CELL_COUNT) break;
-        place(aim, m, cell, 1);
-        m += 1;
-      }
-      commit(aim, m);
+      commit(outline, outlines);
+      commit(disc, discs);
+      commit(arrow, arrows);
+      void now;
     },
   };
 
@@ -690,6 +974,118 @@ function createCellMarks(scene: Scene): {
     dummy.updateMatrix();
     mesh.setMatrixAt(index, dummy.matrix);
   }
+}
+
+function frameGeometry(): BufferGeometry {
+  const t = 0.08;
+  const s = 0.92;
+  const parts = [
+    [0, s / 2 - t / 2, s, t],
+    [0, -s / 2 + t / 2, s, t],
+    [-s / 2 + t / 2, 0, t, s - t * 2],
+    [s / 2 - t / 2, 0, t, s - t * 2],
+  ].map(([x, z, w, d]) => {
+    const edge = new BoxGeometry(w, 0.04, d);
+    edge.translate(x ?? 0, 0, z ?? 0);
+    return edge;
+  });
+  return mergeGeometries(parts) ?? parts[0]!;
+}
+
+function arrowGeometry(): BufferGeometry {
+  const shaft = new BoxGeometry(0.12, 0.04, 1);
+  const head = new ConeGeometry(0.18, 0.36, 4);
+  head.rotateX(Math.PI / 2);
+  head.translate(0, 0, 0.55);
+  return mergeGeometries([shaft, head]) ?? shaft;
+}
+
+function createStreams(scene: Object3D): {
+  sync: (casts: readonly CastView[], preview: readonly number[], players: RenderFrame["players"]) => void;
+} {
+  const mesh = new InstancedMesh(new CylinderGeometry(0.04, 0.04, 1, 5), basic(FIRE), 8);
+  mesh.frustumCulled = false;
+  mesh.count = 0;
+  scene.add(mesh);
+  const dummy = new Object3D();
+  const axis = new Vector3();
+  const up = new Vector3(0, 1, 0);
+  const tint = new Color(FIRE);
+  return {
+    sync(casts, preview, players) {
+      const jobs: Array<{ x: number; z: number; tx: number; tz: number }> = [];
+      for (const cast of casts) {
+        if (cast.role !== "ember") continue;
+        const caster = players.find((player) => player.id === cast.id);
+        const cell = cast.cells[0];
+        if (!caster || cell === undefined) continue;
+        const center = cellCenter(cell);
+        jobs.push({ x: caster.x, z: caster.z, tx: center.x, tz: center.z });
+      }
+      const me = players.find((player) => player.local);
+      const cell = me?.role === "ember" ? preview[0] : undefined;
+      if (me && cell !== undefined) {
+        const center = cellCenter(cell);
+        jobs.push({ x: me.x, z: me.z, tx: center.x, tz: center.z });
+      }
+      jobs.slice(0, 8).forEach((job, index) => {
+        const dx = job.tx - job.x;
+        const dz = job.tz - job.z;
+        const len = Math.max(Math.hypot(dx, dz), 0.2);
+        axis.set(dx / len, 0, dz / len);
+        dummy.position.set(job.x + dx / 2, 0.35, job.z + dz / 2);
+        dummy.quaternion.setFromUnitVectors(up, axis);
+        dummy.scale.set(1, len, 1);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(index, dummy.matrix);
+        mesh.setColorAt(index, tint);
+      });
+      commit(mesh, Math.min(jobs.length, 8));
+    },
+  };
+}
+
+function createRings(scene: Object3D): {
+  pulse: (x: number, z: number, color: number, radius: number) => void;
+  step: (now: number) => void;
+} {
+  const mesh = new InstancedMesh(
+    new RingGeometry(0.72, 0.9, 20),
+    new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthWrite: false }),
+    8,
+  );
+  mesh.geometry.rotateX(-Math.PI / 2);
+  mesh.frustumCulled = false;
+  mesh.count = 0;
+  scene.add(mesh);
+  const marks: Array<{ x: number; z: number; color: number; radius: number; until: number }> = [];
+  const dummy = new Object3D();
+  const tint = new Color();
+  return {
+    pulse(x, z, color, radius) {
+      marks.push({ x, z, color, radius, until: performance.now() + 520 });
+      if (marks.length > 8) marks.shift();
+    },
+    step(now) {
+      let n = 0;
+      for (let i = marks.length - 1; i >= 0; i -= 1) {
+        const mark = marks[i];
+        if (!mark || mark.until <= now) {
+          marks.splice(i, 1);
+          continue;
+        }
+        const life = (mark.until - now) / 520;
+        dummy.position.set(mark.x, 0.18, mark.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.setScalar(mark.radius * (1.15 - life));
+        dummy.updateMatrix();
+        mesh.setMatrixAt(n, dummy.matrix);
+        mesh.setColorAt(n, tint.setHex(mark.color));
+        n += 1;
+      }
+      commit(mesh, n);
+    },
+  };
 }
 
 function syncBoss(
@@ -711,7 +1107,7 @@ function syncBoss(
   boss.bar.quaternion.copy(camera.quaternion);
 }
 
-function createTelegraph(scene: Scene): { sync: (windup: WindupView | null) => void } {
+function createTelegraph(scene: Object3D): { sync: (windup: WindupView | null) => void } {
   const fillMat = new MeshBasicMaterial({
     color: YELLOW,
     transparent: true,
@@ -794,7 +1190,8 @@ function noteFx(
   view: RenderFrame,
   flashes: Map<number, number>,
   floaters: ReturnType<typeof createFloaters>,
-  burst: (kind: Burst, x: number, y: number, z: number) => void,
+  burst: (kind: Burst, x: number, y: number, z: number, bias?: { x: number; z: number }) => void,
+  pulse: (x: number, z: number, color: number, radius: number) => void,
   now: number,
 ): number {
   let stop = 0;
@@ -820,8 +1217,18 @@ function noteFx(
                       ? `${combo} ${event.amount}`
                       : combo;
     floaters.push(event.x, event.z, event.amount, event.heavy, now, label);
-    if (event.kind === "handoff") stop = Math.max(stop, HITSTOP_MS.handoff);
-    if (event.kind) burst(BURSTS[event.kind], event.x, event.kind === "handoff" ? 1.5 : event.amount > 0 ? 1 : 0.3, event.z);
+    if (event.kind === "handoff") {
+      stop = Math.max(stop, HITSTOP_MS.handoff);
+      pulse(event.x, event.z, INK, 1.8);
+      burst("ink", event.x, 1.5, event.z);
+    }
+    if (event.kind === "shatter") {
+      const caster = view.players.find((player) => player.role === "shatter");
+      const dx = caster ? event.x - caster.x : 0;
+      const dz = caster ? event.z - caster.z : 1;
+      const len = Math.hypot(dx, dz) || 1;
+      burst("debris", event.x, 0.6, event.z, { x: dx / len, z: dz / len });
+    } else if (event.kind) burst(BURSTS[event.kind], event.x, event.kind === "handoff" ? 1.5 : event.amount > 0 ? 1 : 0.3, event.z);
     if (event.amount <= 0) continue;
     stop = Math.max(stop, event.heavy || event.kind === "pit" ? HITSTOP_MS.heavy : HITSTOP_MS.light);
   }
@@ -848,10 +1255,13 @@ function stamp(
   flick: number,
   dummy: Object3D,
   tint: Color,
+  yaw = 0,
+  sx = 1,
+  sz = 1,
 ): void {
   dummy.position.set(x, y, z);
-  dummy.rotation.set(0, 0, 0);
-  dummy.scale.set(1, flick, 1);
+  dummy.rotation.set(0, yaw, 0);
+  dummy.scale.set(sx, flick, sz);
   dummy.updateMatrix();
   mesh.setMatrixAt(index, dummy.matrix);
   tint.setHex(hex);

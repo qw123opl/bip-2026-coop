@@ -14,6 +14,7 @@ import {
 import { createInput, type Aim } from "./input.ts";
 import { createNet, hasResumeToken, type NetStatus, type RenderFrame } from "./net.ts";
 import { ICONS } from "./icons.ts";
+import { poseFrame } from "./poses.ts";
 import { createWorld } from "./render.ts";
 import { createSfx } from "./sfx.ts";
 
@@ -122,9 +123,13 @@ for (const role of ["shatter", "ember", "builder"] as const) {
 }
 let input: ReturnType<typeof createInput> | null = null;
 
+const poseId = new URLSearchParams(location.search).get("pose");
 const queriedRole = roleFromQuery();
+if (poseId || new URLSearchParams(location.search).has("bare")) document.body.classList.add("bare");
 if (!picker || !skillButton) throw new Error("missing role picker");
-if (hasResumeToken() || queriedRole) begin(queriedRole ?? "shatter");
+if (poseId) {
+  if (picker) picker.hidden = true;
+} else if (hasResumeToken() || queriedRole) begin(queriedRole ?? "shatter");
 else {
   for (const role of ["shatter", "ember", "builder"] as const) {
     document.getElementById(`role-${role}`)?.addEventListener("click", () => begin(role));
@@ -165,6 +170,13 @@ function frame(now: number): void {
   const stickMove = input?.getMove() ?? { x: 0, z: 0 };
   const move = drive && (driveMove.x !== 0 || driveMove.z !== 0) ? driveMove : stickMove;
   if (move.x !== 0 || move.z !== 0) hideHint();
+  if (poseId) {
+    const posed = poseFrame(poseId, now);
+    world.setSilhouette(posed.silhouette);
+    world.frame(dt, posed.frame, posed.preview);
+    frameId = requestAnimationFrame(frame);
+    return;
+  }
   net?.tick(dt, move);
   const view = net?.sample(now, dt) ?? blankFrame(queriedRole ?? "shatter");
   latest = view;
@@ -357,6 +369,8 @@ function blankFrame(role: Role): RenderFrame {
     pure: [],
     warn: [],
     victory: null,
+    rise: openTiles.map(() => 1),
+    heat: openTiles.map(() => 0),
     self: { role, cd: 0 },
   };
 }

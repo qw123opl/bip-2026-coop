@@ -1096,14 +1096,17 @@ async function beasts() {
   await mkdir(dir, { recursive: true });
   await mkdir(ARTIFACTS, { recursive: true });
   const room = "BEAST28";
+  const bare = process.env.BIP_BARE === "1";
   await withChrome(async (send) => {
-    const page = await openPage(send, `http://127.0.0.1:5173/?room=${room}&role=builder&drive=1`);
+    const page = await openPage(send, `http://127.0.0.1:5173/?room=${room}&role=builder&drive=1${bare ? "&bare=1" : ""}`);
     await waitFor(async () => {
       const hudState = await hud(send, page);
       return hudState.room.includes(room) && hudState.count === "1/4" ? hudState : null;
     });
     const frames = [];
     await record(send, page, frames);
+    let kept = false;
+    try {
     const home = { x: 0.4, z: 1.2 };
     let winding = null;
     let noted = null;
@@ -1293,14 +1296,24 @@ async function beasts() {
     }, 12000, "victory did not start");
     await sleep(600);
     await screenshot(send, page, path.join(dir, "victory.png"));
-    const mp4 = await finishRecording(send, page, frames, dir, "beasts-phone.mp4");
-    for (const name of ["windup.png", "charge.png", "rubble.png", "magma.png", "parry.png", "mud.png", "burn.png", "wall.png", "victory.png"]) {
-      await copyFile(path.join(dir, name), path.join(ARTIFACTS, `beast-${name}`));
+    const mp4 = await finishRecording(send, page, frames, dir, bare ? "beasts-bare.mp4" : "beasts-phone.mp4");
+    if (!bare) {
+      for (const name of ["windup.png", "charge.png", "rubble.png", "magma.png", "parry.png", "mud.png", "burn.png", "wall.png", "victory.png"]) {
+        await copyFile(path.join(dir, name), path.join(ARTIFACTS, `beast-${name}`));
+      }
     }
-    await copyFile(mp4, path.join(ARTIFACTS, "beasts-phone.mp4"));
+    await copyFile(mp4, path.join(ARTIFACTS, bare ? "beasts-bare.mp4" : "beasts-phone.mp4"));
     const report = { frames: frames.length, victory: done.victory, seen: done.seen, hud: await hud(send, page) };
     await writeFile(path.join(dir, "hud.json"), `${JSON.stringify(report, null, 2)}\n`);
     console.log(JSON.stringify(report));
+    kept = true;
+    } finally {
+      if (!kept && frames.length > 10) {
+        const mp4 = await finishRecording(send, page, frames, dir, bare ? "beasts-bare.mp4" : "beasts-phone.mp4");
+        await copyFile(mp4, path.join(ARTIFACTS, bare ? "beasts-bare.mp4" : "beasts-phone.mp4"));
+        console.log(JSON.stringify({ partial: true, frames: frames.length }));
+      }
+    }
   });
 }
 
@@ -1386,11 +1399,100 @@ async function proof() {
   });
 }
 
+const SHEET = [
+  ["sil-builder", "岳坤"],
+  ["sil-shatter", "裂川"],
+  ["sil-ember", "焰璃"],
+  ["aim-builder", "岳坤瞄準"],
+  ["cast-builder", "岳坤施放"],
+  ["wall", "牆升起"],
+  ["quench", "壓漿冷卻"],
+  ["aim-shatter", "裂川瞄準"],
+  ["cast-shatter", "裂川施放"],
+  ["rubble", "碎石噴飛"],
+  ["miss", "錯過接工"],
+  ["aim-ember", "焰璃瞄準"],
+  ["cast-ember", "焰璃施放"],
+  ["ignite", "點燃"],
+  ["magma-hot", "高熱岩漿"],
+  ["magma-cool", "低熱岩漿"],
+  ["handoff", "接工黑曜"],
+  ["parry", "鎮山彈反"],
+  ["ground", "平地"],
+  ["shell", "冷岩殼"],
+  ["obsidian", "黑曜石牆"],
+  ["obsidian-rubble", "黑曜碎石"],
+  ["mud", "濁泥"],
+  ["pure", "淨土"],
+  ["rift-small", "小裂口"],
+  ["rift-large", "大裂口"],
+  ["rift-sealed", "封住的裂口"],
+  ["grunt", "一般怪"],
+  ["rhino", "撼山犀"],
+  ["ooze", "濁泥怪"],
+  ["windup", "蓄力衝鋒線"],
+  ["stun", "暈眩"],
+  ["hurt", "受傷"],
+  ["ash", "死亡"],
+  ["rift-warn", "裂口預警"],
+  ["mud-trail", "濁泥軌跡"],
+];
+
+async function sheet() {
+  const dir = path.join(EVIDENCE, "readability");
+  await mkdir(dir, { recursive: true });
+  await mkdir(ARTIFACTS, { recursive: true });
+  await withChrome(async (send) => {
+    const page = await openPage(send, "http://127.0.0.1:5173/?pose=ground");
+    await sleep(700);
+    for (const [id] of SHEET) {
+      await send("Page.navigate", { url: `http://127.0.0.1:5173/?pose=${id}` }, page);
+      const hold = id === "quench" || id === "ignite" || id === "parry" || id === "handoff" ? 340 : 220;
+      await sleep(hold);
+      await screenshot(send, page, path.join(dir, `${id}.png`));
+    }
+  });
+  const script = `
+import json, os
+from PIL import Image, ImageDraw, ImageFont
+src = ${JSON.stringify(dir)}
+cells = json.loads(${JSON.stringify(JSON.stringify(SHEET))})
+font = ImageFont.load_default()
+tile_w, tile_h = 390, 844
+cols = 6
+rows = (len(cells) + cols - 1) // cols
+labeled = Image.new("RGB", (cols * tile_w, rows * (tile_h + 28)), (24, 22, 20))
+bare = Image.new("RGB", (cols * tile_w, rows * tile_h), (24, 22, 20))
+draw = ImageDraw.Draw(labeled)
+for i, (name, title) in enumerate(cells):
+  im = Image.open(os.path.join(src, name + ".png")).convert("RGB").resize((tile_w, tile_h))
+  c, r = i % cols, i // cols
+  labeled.paste(im, (c * tile_w, r * (tile_h + 28) + 28))
+  bare.paste(im, (c * tile_w, r * tile_h))
+  draw.text((c * tile_w + 8, r * (tile_h + 28) + 6), title, fill=(245, 240, 230), font=font)
+labeled.save(os.path.join(src, "board.png"))
+bare.save(os.path.join(src, "board-bare.png"))
+gray = labeled.convert("L").convert("RGB")
+gray.save(os.path.join(src, "board-gray.png"))
+print(labeled.size)
+`;
+  const py = path.join(dir, "compose.py");
+  await writeFile(py, script);
+  execFileSync("python3", [py], { stdio: "inherit" });
+  await copyFile(path.join(dir, "board.png"), path.join(ARTIFACTS, "board.png"));
+  await copyFile(path.join(dir, "board-gray.png"), path.join(ARTIFACTS, "board-gray.png"));
+  await copyFile(path.join(dir, "board-bare.png"), path.join(ARTIFACTS, "board-bare.png"));
+  for (const name of ["sil-builder", "sil-shatter", "sil-ember"]) {
+    await copyFile(path.join(dir, `${name}.png`), path.join(ARTIFACTS, `${name}.png`));
+  }
+  console.log(JSON.stringify({ cells: SHEET.length, dir }));
+}
+
 const command = process.argv[2];
-const commands = { doctor, "two-players": twoPlayers, move: moveStick, skill: skillButton, play, fps, combos, cycle, rifts, beasts, proof };
+const commands = { doctor, "two-players": twoPlayers, move: moveStick, skill: skillButton, play, fps, combos, cycle, rifts, beasts, proof, sheet };
 const run = commands[command];
 if (!run) {
-  console.error("usage: drive.mjs doctor|two-players|move|skill|play|fps|combos|cycle|rifts|beasts|proof");
+  console.error("usage: drive.mjs doctor|two-players|move|skill|play|fps|combos|cycle|rifts|beasts|proof|sheet");
   process.exit(2);
 }
 run().catch((error) => {

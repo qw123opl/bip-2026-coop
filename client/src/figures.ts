@@ -2,6 +2,7 @@ import {
   BufferGeometry,
   CapsuleGeometry,
   MeshBasicMaterial,
+  MeshLambertMaterial,
   ConeGeometry,
   CylinderGeometry,
   Group,
@@ -12,7 +13,7 @@ import {
 } from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import type { Role } from "@bip/shared";
+import { PLAYER_COLORS, type Role } from "@bip/shared";
 import {
   CARVE,
   CRYSTAL,
@@ -138,98 +139,164 @@ export type Hero = {
   group: Group;
   ring: Mesh;
   setRole: (role: Role) => void;
-  setCasting: (casting: boolean) => void;
+  setTeam: (color: number) => void;
+  setPose: (phase: number) => void;
+  setSilhouette: (on: boolean) => void;
 };
+
+const BLACK = new MeshBasicMaterial({ color: 0x000000 });
 
 export function createHero(): Hero {
   const group = new Group();
-  const ringColor: Record<Role, number> = { builder: VEST, shatter: 0x5f7f8a, ember: 0xff5a1f };
-  const ring = new Mesh(new TorusGeometry(0.42, 0.035, 6, 18), basic(ringColor.shatter, 0.9));
+  group.userData.hero = true;
+  const ringColor: Record<Role, number> = { builder: VEST, shatter: OCHRE, ember: 0xff5a1f };
+  const ringMat = new MeshBasicMaterial({ color: ringColor.shatter, transparent: true, opacity: 0.9 });
+  const ring = new Mesh(new TorusGeometry(0.42, 0.035, 6, 18), ringMat);
   ring.rotation.x = Math.PI / 2;
   ring.position.y = 0.03;
   ring.visible = false;
-  const bodies: Record<Role, Group> = {
-    shatter: buildShatter(),
-    ember: buildEmber(),
-    builder: buildBuilder(),
+  const cloth = new MeshLambertMaterial({ color: PLAYER_COLORS[0] });
+  const built = {
+    shatter: buildShatter(cloth),
+    ember: buildEmber(cloth),
+    builder: buildBuilder(cloth),
   };
-  bodies.ember.visible = false;
-  bodies.builder.visible = false;
-  group.add(ring, bodies.shatter, bodies.ember, bodies.builder);
+  built.ember.group.visible = false;
+  built.builder.group.visible = false;
+  group.add(ring, built.shatter.group, built.ember.group, built.builder.group);
   let role: Role = "shatter";
-  let casting = false;
+  let team = -1;
+  let silhouette = false;
   return {
     group,
     ring,
     setRole(next) {
       if (next === role) return;
       role = next;
-      bodies.shatter.visible = next === "shatter";
-      bodies.ember.visible = next === "ember";
-      bodies.builder.visible = next === "builder";
-      if (ring.material instanceof MeshBasicMaterial) ring.material.color.setHex(ringColor[next]);
+      built.shatter.group.visible = next === "shatter";
+      built.ember.group.visible = next === "ember";
+      built.builder.group.visible = next === "builder";
+      ringMat.color.setHex(ringColor[next]);
     },
-    setCasting(next) {
-      if (next === casting) return;
-      casting = next;
-      const scale = next ? 1.08 : 1;
-      group.scale.set(scale, scale, scale);
+    setTeam(next) {
+      if (next === team || silhouette) return;
+      team = next;
+      cloth.color.setHex(PLAYER_COLORS[next] ?? PLAYER_COLORS[0]);
+    },
+    setPose(phase) {
+      const p = Math.max(0, Math.min(1, phase));
+      const striking = p > 0.32;
+      built.builder.weapon.rotation.x = hammerPitch(p);
+      built.builder.weapon.position.set(striking ? 0.02 : 0.32, striking ? 1.22 : 0.78, 0.08);
+      built.builder.weapon.scale.setScalar(striking ? 1.45 : 1);
+      built.shatter.weapon.rotation.y = axeYaw(p);
+      built.shatter.weapon.scale.setScalar(striking ? 1.15 : 1);
+      built.ember.weapon.visible = striking;
+      built.ember.weapon.scale.setScalar(striking ? 0.6 + p * 3.2 : 0.2);
+    },
+    setSilhouette(on) {
+      if (on === silhouette) return;
+      silhouette = on;
+      group.userData.silhouette = on;
+      paintBlack(group, on);
+      if (!on) cloth.color.setHex(PLAYER_COLORS[team] ?? PLAYER_COLORS[0]);
     },
   };
 }
 
-function buildShatter(): Group {
+function paintBlack(root: Group, on: boolean): void {
+  root.traverse((child) => {
+    if (!(child instanceof Mesh)) return;
+    if (on) {
+      if (!child.userData.paint) child.userData.paint = child.material;
+      child.material = BLACK;
+      return;
+    }
+    const paint = child.userData.paint as Material | undefined;
+    if (paint) child.material = paint;
+  });
+}
+
+function hammerPitch(phase: number): number {
+  if (phase < 0.45) return -0.35 + (phase / 0.45) * (-1.55 - -0.35);
+  return -1.55 + ((phase - 0.45) / 0.55) * (1.05 - -1.55);
+}
+
+function axeYaw(phase: number): number {
+  return 0.15 + phase * 2.1;
+}
+
+type Rig = { group: Group; weapon: Group };
+
+function buildShatter(cloth: MeshLambertMaterial): Rig {
   const group = new Group();
-  add(group, geo.boot, mat.leather, -0.16, 0.06, 0.02);
-  add(group, geo.boot, mat.leather, 0.16, 0.06, 0.02);
-  add(group, geo.thickLimb, mat.skin, -0.15, 0.36, 0);
-  add(group, geo.thickLimb, mat.skin, 0.15, 0.36, 0);
+  const wide = box(0.74, 0.44, 0.34, 0.08);
+  const pauldron = box(0.22, 0.14, 0.24, 0.04);
+  add(group, geo.boot, mat.leather, -0.18, 0.06, 0.02);
+  add(group, geo.boot, mat.leather, 0.18, 0.06, 0.02);
+  add(group, geo.thickLimb, mat.skin, -0.16, 0.36, 0);
+  add(group, geo.thickLimb, mat.skin, 0.16, 0.36, 0);
   add(group, geo.belt, mat.leather, 0, 0.58, 0);
-  add(group, geo.tunic, mat.ochre, 0, 0.84, 0);
-  add(group, geo.limb, mat.skin, -0.4, 0.92, 0, { z: 0.25 });
-  add(group, geo.limb, mat.skin, 0.4, 0.92, 0, { z: -0.25 });
-  add(group, geo.bracer, mat.leather, -0.46, 0.74, 0.04);
-  add(group, geo.bracer, mat.leather, 0.46, 0.74, 0.04);
-  add(group, geo.skull, mat.skin, 0, 1.22, 0.02);
-  add(group, geo.bun, mat.hair, 0, 1.36, -0.02);
-  add(group, geo.beard, mat.hair, 0, 1.1, 0.12);
+  add(group, wide, mat.ochre, 0, 0.86, 0);
+  add(group, pauldron, mat.ochre, -0.42, 1.02, 0);
+  add(group, pauldron, mat.ochre, 0.42, 1.02, 0);
+  add(group, geo.limb, mat.skin, -0.48, 0.9, 0, { z: 0.2 });
+  add(group, geo.skull, mat.skin, 0, 1.24, 0.02);
+  add(group, geo.bun, mat.hair, 0, 1.42, -0.02).scale.setScalar(1.7);
+  add(group, geo.beard, mat.hair, 0, 1.12, 0.12);
+  add(group, box(0.16, 0.08, 0.04, 0.02), cloth, -0.2, 0.5, 0.16);
   collapse(group);
-  return group;
+  const weapon = new Group();
+  weapon.position.set(0.2, 0.92, 0.06);
+  const haft = new CylinderGeometry(0.035, 0.035, 0.7, 6);
+  haft.rotateZ(Math.PI / 2);
+  add(weapon, haft, mat.timber, 0.16, 0, 0);
+  add(weapon, box(0.18, 0.46, 0.1, 0.02), mat.ochre, 0.52, 0, 0);
+  group.add(weapon);
+  return { group, weapon };
 }
 
-function buildEmber(): Group {
+function buildEmber(cloth: MeshLambertMaterial): Rig {
   const group = new Group();
-  add(group, geo.boot, mat.tealDeep, -0.1, 0.05, 0.02);
-  add(group, geo.boot, mat.tealDeep, 0.1, 0.05, 0.02);
-  add(group, geo.robe, mat.teal, 0, 0.5, 0);
-  add(group, geo.panel, mat.ivory, 0, 0.62, 0.16);
-  add(group, geo.sash, mat.tealDeep, 0, 0.48, 0.02);
-  add(group, geo.slimLimb, mat.teal, -0.26, 0.78, 0, { z: 0.35 });
-  add(group, geo.slimLimb, mat.teal, 0.26, 0.78, 0, { z: -0.5 });
-  add(group, geo.skull, mat.skin, 0, 1.08, 0.02).scale.setScalar(0.86);
-  add(group, geo.bun, mat.hair, 0, 1.22, -0.02);
-  add(group, geo.bun, mat.hair, 0, 1.3, -0.01).scale.setScalar(0.7);
+  const robe = new CylinderGeometry(0.11, 0.2, 0.84, 10);
+  add(group, geo.boot, mat.tealDeep, -0.08, 0.05, 0.02);
+  add(group, geo.boot, mat.tealDeep, 0.08, 0.05, 0.02);
+  add(group, robe, mat.teal, 0, 0.48, 0);
+  add(group, box(0.14, 0.18, 0.05, 0.02), lambert(0xff5a1f), 0.06, 0.64, 0.16);
+  add(group, geo.slimLimb, mat.teal, -0.2, 0.78, 0, { z: 0.4 });
+  add(group, geo.skull, mat.skin, 0, 1.05, 0.02).scale.setScalar(0.82);
+  add(group, geo.bun, mat.hair, 0, 1.2, -0.02).scale.setScalar(1.35);
+  add(group, box(0.14, 0.07, 0.04, 0.02), cloth, -0.12, 0.4, 0.14);
   collapse(group);
-  return group;
+  const weapon = new Group();
+  weapon.position.set(0.16, 0.78, 0.2);
+  weapon.visible = false;
+  add(weapon, new ConeGeometry(0.12, 0.42, 7), lambert(0xff5a1f), 0, 0.1, 0.28, { x: Math.PI / 2 });
+  add(weapon, new ConeGeometry(0.06, 0.28, 6), lambert(0xfff6d0), 0, 0.1, 0.36, { x: Math.PI / 2 });
+  group.add(weapon);
+  return { group, weapon };
 }
 
-function buildBuilder(): Group {
+function buildBuilder(cloth: MeshLambertMaterial): Rig {
   const group = new Group();
   add(group, geo.boot, mat.leather, -0.12, 0.06, 0.02);
   add(group, geo.boot, mat.leather, 0.12, 0.06, 0.02);
   add(group, geo.pants, mat.pants, -0.1, 0.28, 0);
   add(group, geo.pants, mat.pants, 0.1, 0.28, 0);
   add(group, geo.shirt, mat.shirt, 0, 0.58, 0);
-  add(group, geo.vest, mat.vest, 0, 0.6, 0.03);
-  add(group, geo.slimLimb, mat.shirt, -0.28, 0.66, 0, { z: 0.4 });
-  add(group, geo.slimLimb, mat.skin, 0.3, 0.62, 0.08, { z: -0.9 });
-  add(group, geo.skull, mat.skin, 0, 0.9, 0.02).scale.setScalar(0.8);
-  add(group, geo.brim, mat.hat, 0, 1.02, 0);
-  add(group, geo.hat, mat.hat, 0, 1.14, 0);
-  add(group, geo.blade, mat.woodDark, 0.34, 0.48, 0.16, { x: -0.4 });
-  add(group, geo.handle, mat.timber, 0.3, 0.56, 0.06, { x: 1.2 });
+  add(group, geo.vest, mat.vest, 0, 0.62, 0.04);
+  add(group, geo.slimLimb, mat.shirt, -0.28, 0.7, 0, { z: 0.35 });
+  add(group, geo.skull, mat.skin, 0, 1.02, 0.02).scale.setScalar(0.85);
+  add(group, geo.bun, mat.hair, 0, 1.18, -0.04).scale.setScalar(1.45);
+  add(group, box(0.54, 0.9, 0.1, 0.03), mat.stone, 0, 0.88, -0.32);
+  add(group, box(0.16, 0.08, 0.04, 0.02), cloth, 0.18, 0.48, 0.16);
   collapse(group);
-  return group;
+  const weapon = new Group();
+  weapon.position.set(0.32, 0.78, 0.08);
+  add(weapon, new CylinderGeometry(0.045, 0.045, 0.62, 6), mat.timber, 0, 0.16, 0);
+  add(weapon, box(0.28, 0.2, 0.26, 0.04), mat.stone, 0, 0.5, 0);
+  group.add(weapon);
+  return { group, weapon };
 }
 
 export function createMinion(): Group {
@@ -253,23 +320,27 @@ export function createRhino(): Group {
   add(group, geo.bossLeg, stone, 0.28, 0.28, 0.22);
   add(group, geo.bossLeg, stone, -0.28, 0.28, -0.22);
   add(group, geo.bossLeg, stone, 0.28, 0.28, -0.22);
-  add(group, geo.bossBody, stone, 0, 0.62, 0).scale.set(0.72, 0.7, 0.78);
-  add(group, geo.bossHead, stone, 0, 0.78, 0.62).scale.set(0.7, 0.7, 0.7);
-  add(group, geo.snout, horn, 0, 0.7, 0.92).scale.set(0.8, 0.8, 0.8);
-  add(group, geo.horn, horn, -0.12, 1.05, 0.7, { z: 0.5, x: 0.6 });
-  add(group, geo.horn, horn, 0.12, 1.05, 0.7, { z: -0.5, x: 0.6 });
+  add(group, geo.bossBody, stone, 0, 0.78, 0).scale.set(1.05, 0.95, 1.15);
+  add(group, geo.bossHead, stone, 0, 0.95, 0.78).scale.set(0.95, 0.9, 0.95);
+  add(group, geo.snout, horn, 0, 0.86, 1.12).scale.set(1, 0.9, 1);
+  add(group, geo.horn, horn, -0.16, 1.35, 0.82, { z: 0.55, x: 0.5 });
+  add(group, geo.horn, horn, 0.16, 1.35, 0.82, { z: -0.55, x: 0.5 });
   collapse(group);
   return group;
 }
 
 export function createOoze(): Group {
   const group = new Group();
-  const body = lambert(0x6d7a32);
-  const belly = lambert(0xc6b15a);
-  add(group, geo.mane, body, 0, 0.28, 0).scale.set(1.7, 0.7, 1.5);
-  add(group, geo.mane, belly, 0, 0.34, 0.2).scale.set(0.7, 0.35, 0.6);
-  add(group, geo.eye, mat.carve, -0.12, 0.4, 0.28);
-  add(group, geo.eye, mat.carve, 0.12, 0.4, 0.28);
+  const body = lambert(0x6b3e1e);
+  const belly = lambert(0x8a5a32);
+  add(group, geo.mane, body, 0, 0.32, 0).scale.set(1.9, 0.85, 1.7);
+  add(group, geo.mane, belly, 0, 0.4, 0.22).scale.set(0.85, 0.4, 0.7);
+  const drip = new ConeGeometry(0.07, 0.28, 5);
+  add(group, drip, body, -0.28, 0.02, 0.12, { x: Math.PI });
+  add(group, drip, body, 0.22, 0.0, -0.08, { x: Math.PI });
+  add(group, drip, body, 0.04, -0.02, 0.32, { x: Math.PI });
+  add(group, geo.eye, mat.carve, -0.14, 0.42, 0.32);
+  add(group, geo.eye, mat.carve, 0.14, 0.42, 0.32);
   collapse(group);
   return group;
 }

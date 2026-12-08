@@ -279,7 +279,12 @@ const NEIGHBORS: ReadonlyArray<readonly [number, number]> = [
   [0, -1],
 ];
 
-export function createMatch(options?: { clock?: RiftClock; layout?: readonly RiftSpec[]; proof?: boolean }): SimState {
+export function createMatch(options?: {
+  clock?: RiftClock;
+  layout?: readonly RiftSpec[];
+  proof?: boolean;
+  crowd?: boolean;
+}): SimState {
   const cells: Cell[] = [];
   for (let n = 0; n < GRID_SIZE * GRID_SIZE; n += 1) {
     cells.push({ t: "ground", fire: null, rubbleUntil: 0 });
@@ -315,6 +320,7 @@ export function createMatch(options?: { clock?: RiftClock; layout?: readonly Rif
     proof: null,
   };
   if (proof) stampBeastProof(state);
+  else if (options?.crowd) stampCrowd(state);
   return state;
 }
 
@@ -853,6 +859,40 @@ function hpFor(kind: EnemyKind): number {
 }
 
 const PROOF_HOLD = 1_000_000;
+
+function stampCrowd(state: SimState): void {
+  state.boss.alive = false;
+  state.boss.hp = 0;
+  state.boss.respawnAt = PROOF_HOLD;
+  state.rifts = [];
+  const kinds: EnemyKind[] = [
+    "grunt",
+    "grunt",
+    "grunt",
+    "grunt",
+    "grunt",
+    "grunt",
+    "grunt",
+    "rhino",
+    "rhino",
+    "ooze",
+    "ooze",
+    "ooze",
+  ];
+  state.minions = kinds.map((kind, index) => {
+    const angle = (index / kinds.length) * Math.PI * 2;
+    const body = makeMinion(index + 1, Math.cos(angle) * 4.2, Math.sin(angle) * 4.2, kind);
+    body.stunUntil = PROOF_HOLD;
+    body.yaw = angle;
+    return body;
+  });
+  for (let n = 0; n < RUBBLE_CAP; n += 1) {
+    const i = 2 + (n % 8);
+    const k = 2 + Math.floor(n / 8);
+    state.cells[i + k * GRID_SIZE] = { t: "rubble", born: n + 1, kind: "stone" };
+  }
+  state.rubbleClock = RUBBLE_CAP;
+}
 
 function stampBeastProof(state: SimState): void {
   state.boss.alive = false;

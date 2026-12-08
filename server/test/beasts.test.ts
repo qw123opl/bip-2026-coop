@@ -218,10 +218,7 @@ test("rifts cycle grunt, grunt, ooze, grunt, rhino, and respect the caps", () =>
   let state = createMatch();
   state.boss.alive = false;
   state.boss.respawnAt = 1e12;
-  for (const minion of state.minions) {
-    minion.alive = false;
-    minion.respawnAt = 1e12;
-  }
+  state.minions = [];
   const seen: EnemyKind[] = [];
   for (let i = 0; i < 40 * TICK_RATE; i += 1) {
     const before = new Set(state.minions.map((minion) => minion.id));
@@ -230,8 +227,7 @@ test("rifts cycle grunt, grunt, ooze, grunt, rhino, and respect the caps", () =>
       if (before.has(minion.id)) continue;
       seen.push(minion.kind);
       if (minion.kind === "grunt") {
-        minion.alive = false;
-        minion.respawnAt = 1e12;
+        state.minions = state.minions.filter((item) => item.id !== minion.id);
       }
     }
     const rhinos = aliveKind(state, "rhino");

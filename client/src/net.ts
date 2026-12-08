@@ -48,6 +48,8 @@ export type RenderFrame = {
   pure: number[];
   warn: number[];
   victory: { seconds: number } | null;
+  rise: number[];
+  heat: number[];
   self: { role: Role; cd: number };
 };
 
@@ -108,6 +110,8 @@ export function createNet(options: {
   let myRole: Role = options.role;
   let myCd = 0;
   const tiles: TileCode[] = Array.from({ length: GRID_SIZE * GRID_SIZE }, () => 0);
+  const rise: number[] = Array.from({ length: GRID_SIZE * GRID_SIZE }, () => 1);
+  const heat: number[] = Array.from({ length: GRID_SIZE * GRID_SIZE }, () => 0);
   let boss: BossView | null = null;
   let minions: MinionView[] = [];
   let casts: CastView[] = [];
@@ -280,6 +284,8 @@ export function createNet(options: {
       pure,
       warn,
       victory,
+      rise,
+      heat,
       self: { role: myRole, cd: myCd },
     };
   }
@@ -363,7 +369,11 @@ export function createNet(options: {
 
   function applyWorld(message: Extract<ServerMessage, { t: "welcome" | "snapshot" }>): void {
     if (message.tiles.length === tiles.length) {
-      for (let i = 0; i < tiles.length; i += 1) tiles[i] = message.tiles[i] ?? 0;
+      for (let i = 0; i < tiles.length; i += 1) {
+        tiles[i] = message.tiles[i] ?? 0;
+        rise[i] = message.rise[i] ?? 1;
+        heat[i] = message.heat[i] ?? 0;
+      }
     }
     boss = message.boss;
     minions = message.minions;
