@@ -3,6 +3,8 @@ import {
   GRID_SIZE,
   MINION_COUNT,
   TICK_RATE,
+  ROLE_LABEL,
+  SKILL_LABEL,
   isPitTile,
   planCast,
   type AimPoint,
@@ -22,6 +24,7 @@ const canvas = document.querySelector<HTMLCanvasElement>("#view");
 const roomLabel = document.querySelector<HTMLButtonElement>("#room-label");
 const countLabel = document.querySelector<HTMLElement>("#count-label");
 const comboLabel = document.querySelector<HTMLElement>("#combo-label");
+const roleLabel = document.querySelector<HTMLElement>("#role-label");
 const banner = document.querySelector<HTMLElement>("#banner");
 const hint = document.querySelector<HTMLElement>("#hint");
 const shakeToggle = document.querySelector<HTMLButtonElement>("#shake-toggle");
@@ -291,6 +294,8 @@ function paintSkill(view: RenderFrame): void {
     shownRole = view.self.role;
     const glyph = skillButton.querySelector(".glyph");
     if (glyph) glyph.innerHTML = ICONS[view.self.role];
+    skillButton.setAttribute("aria-label", SKILL_LABEL[view.self.role]);
+    if (roleLabel) roleLabel.textContent = `${ROLE_LABEL[view.self.role]} · ${SKILL_LABEL[view.self.role]}`;
   }
   for (const button of roleSwitch?.querySelectorAll<HTMLButtonElement>("button") ?? []) {
     button.setAttribute("aria-pressed", button.dataset.role === view.self.role ? "true" : "false");
@@ -325,7 +330,7 @@ function publishDrive(frameView: RenderFrame): void {
   driveFrame.combos = frameView.combos;
   driveFrame.fx = frameView.fx.map((event) => event.kind ?? "");
   for (const kind of driveFrame.fx) {
-    if ((kind === "slam" || kind === "lava" || kind === "funnel") && !driveFrame.seen.includes(kind)) {
+    if ((kind === "slam" || kind === "lava" || kind === "funnel" || kind === "handoff") && !driveFrame.seen.includes(kind)) {
       driveFrame.seen.push(kind);
     }
   }

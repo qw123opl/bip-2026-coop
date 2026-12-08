@@ -84,6 +84,7 @@ const BURSTS: Record<FxKind, Burst> = {
   slam: "flash",
   lava: "spark",
   funnel: "debris",
+  handoff: "ink",
 };
 const CAST_TINT: Record<Role, number> = { shatter: OCHRE, ember: FIRE, builder: VEST };
 /** A knocked minion moves several walk steps per tick. Two snapshots in one frame stay under this. */
@@ -310,7 +311,10 @@ function createTerrain(scene: Scene): {
   const fireOuter = batch(new ConeGeometry(0.28, 0.42, 7), basic(0xffffff));
   const fireCore = batch(new ConeGeometry(0.14, 0.5, 6), basic(0xffffff));
   const lavaPool = batch(new BoxGeometry(0.72, 0.08, 0.72), basic(0xffffff));
-  scene.add(cap, wall, plank, well, pitFloor, rim, fireOuter, fireCore, lavaPool);
+  const rubble = batch(new BoxGeometry(0.46, 0.22, 0.46), flat);
+  const obsidian = batch(new BoxGeometry(0.86, 1.28, 0.86), flat);
+  const obsidianThick = batch(new BoxGeometry(1.02, 1.62, 1.02), flat);
+  scene.add(cap, wall, plank, well, pitFloor, rim, fireOuter, fireCore, lavaPool, rubble, obsidian, obsidianThick);
   const dummy = new Object3D();
   const tint = new Color();
 
@@ -324,6 +328,9 @@ function createTerrain(scene: Scene): {
       let rimN = 0;
       let fireN = 0;
       let lavaN = 0;
+      let rubbleN = 0;
+      let obsidianN = 0;
+      let thickN = 0;
       const blink = Math.floor(now / 140) % 2 === 0;
       const count = Math.min(tiles.length, CELL_COUNT);
       for (let n = 0; n < count; n += 1) {
@@ -333,11 +340,26 @@ function createTerrain(scene: Scene): {
         const pitTile = tile === 1 || tile === 3 || tile === 5 || tile === 6 || tile === 7 || tile === 8;
         const plankTile = tile === 3 || tile === 5 || tile === 7 || tile === 8 || tile === 10 || tile === 11;
         const fireTile = tile === 4 || tile === 5 || tile === 8;
-        const lavaTile = tile === 9 || tile === 10 || tile === 11;
+        const lavaTile = tile === 9 || tile === 10 || tile === 11 || tile === 14;
+        const rubbleTile = tile === 12 || tile === 13;
+        const shellTile = tile === 15;
         const warn = tile === 6 || tile === 7 || tile === 8 || tile === 11;
-        if (tile === 0 || tile === 4 || tile === 9) {
-          stamp(cap, capN, place.x, 0.08, place.z, lit ? 0xf6f1e8 : 0xe4d5c0, 1, dummy, tint);
+        if (tile === 0 || tile === 4 || tile === 9 || rubbleTile || shellTile) {
+          const ground = shellTile ? 0x4e565c : lit ? 0xf6f1e8 : 0xe4d5c0;
+          stamp(cap, capN, place.x, 0.08, place.z, ground, 1, dummy, tint);
           capN += 1;
+        }
+        if (rubbleTile) {
+          stamp(rubble, rubbleN, place.x, 0.24, place.z, tile === 13 ? 0x2c2826 : 0x8d8478, 1, dummy, tint);
+          rubbleN += 1;
+        }
+        if (tile === 16) {
+          stamp(obsidian, obsidianN, place.x, 0.72, place.z, 0x1c1917, 1, dummy, tint);
+          obsidianN += 1;
+        }
+        if (tile === 17) {
+          stamp(obsidianThick, thickN, place.x, 0.9, place.z, 0x0c0a09, 1, dummy, tint);
+          thickN += 1;
         }
         if (tile === 2) {
           stamp(wall, wallN, place.x, 0.58, place.z, lit ? WALL_LIT : WALL, 1, dummy, tint);
@@ -378,6 +400,9 @@ function createTerrain(scene: Scene): {
       commit(fireOuter, fireN);
       commit(fireCore, fireN);
       commit(lavaPool, lavaN);
+      commit(rubble, rubbleN);
+      commit(obsidian, obsidianN);
+      commit(obsidianThick, thickN);
     },
   };
 }
@@ -632,9 +657,10 @@ function noteFx(
   for (const event of view.fx) {
     if (event.cell !== null) flashes.set(event.cell, now + 120);
     const combo = event.kind === "slam" || event.kind === "lava" || event.kind === "funnel" ? COMBO_LABEL[event.kind] : undefined;
-    const label = combo === undefined ? undefined : event.amount > 0 ? `${combo} ${event.amount}` : combo;
+    const label = event.kind === "handoff" ? "接工" : combo === undefined ? undefined : event.amount > 0 ? `${combo} ${event.amount}` : combo;
     floaters.push(event.x, event.z, event.amount, event.heavy, now, label);
-    if (event.kind) burst(BURSTS[event.kind], event.x, event.amount > 0 ? 1 : 0.3, event.z);
+    if (event.kind === "handoff") stop = Math.max(stop, HITSTOP_MS.handoff);
+    if (event.kind) burst(BURSTS[event.kind], event.x, event.kind === "handoff" ? 1.5 : event.amount > 0 ? 1 : 0.3, event.z);
     if (event.amount <= 0) continue;
     stop = Math.max(stop, event.heavy || event.kind === "pit" ? HITSTOP_MS.heavy : HITSTOP_MS.light);
   }

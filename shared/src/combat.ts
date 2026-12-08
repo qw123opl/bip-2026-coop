@@ -10,7 +10,7 @@ export const MINION_STRIKE_RADIUS = 1.15;
 export const MINION_STRIKE_DAMAGE = 9;
 export const MINION_ATTACK_PERIOD = 50;
 export const MINION_FLASH_TICKS = 6;
-export const HITSTOP_MS = { light: 60, heavy: 85 } as const;
+export const HITSTOP_MS = { light: 60, heavy: 85, handoff: 80 } as const;
 export const SHAKE = { light: 0.05, heavy: 0.12, pit: 0.2, reducedScale: 0.2 } as const;
 export const PARTICLE_CAP = 36;
 

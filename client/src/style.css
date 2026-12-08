@@ -179,16 +179,28 @@ body {
 }
 
 #role-switch button {
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
+  width: 54px;
+  height: 62px;
+  border-radius: 14px;
   border: 2px solid rgba(244, 239, 230, 0.75);
   background: rgba(42, 36, 28, 0.55);
   color: #f4efe6;
-  padding: 0;
-  display: grid;
-  place-items: center;
+  padding: 2px 0 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
   touch-action: none;
+}
+
+#role-switch .name {
+  font: 700 11px/1 system-ui, sans-serif;
+}
+
+#role-label {
+  font: 700 14px/1 system-ui, sans-serif;
+  color: #2a241c;
 }
 
 #role-switch button[aria-pressed="true"] {
@@ -198,9 +210,14 @@ body {
 
 #role-switch .glyph,
 .skill .glyph {
+  width: 22px;
+  height: 22px;
+  display: grid;
+}
+
+.skill .glyph {
   width: 62%;
   height: 62%;
-  display: grid;
 }
 
 #role-switch .glyph svg,

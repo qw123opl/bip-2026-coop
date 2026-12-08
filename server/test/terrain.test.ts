@@ -22,7 +22,6 @@ import {
   PIT_WARN_TICKS,
   PLAYER_RADIUS,
   PLAYER_STRIKE_DAMAGE,
-  SHATTER_DAMAGE,
   SKILL_COOLDOWN,
   WALL_DAMAGE,
   addActor,
@@ -50,41 +49,40 @@ test("open ground still moves at 6.5 units per second", () => {
   assert.ok(Math.abs(x - MOVE_SPEED) < 1e-6, `expected ${MOVE_SPEED}, got ${x}`);
 });
 
-test("shatter opens the two cells ahead and a following move stays out of the pit", () => {
+test("shatter on open ground leaves the cells ahead unchanged", () => {
   let state = createMatch();
   state = addActor(state, actor("a", 0.5, 0.5, FACE_X, "shatter"));
   state = step(state, [{ id: "a", moveX: 0, moveZ: 0, cast: true }]);
   state = windup(state);
-  assert.equal(state.cells[indexAt(1.5, 0.5)]?.t, "pit");
-  assert.equal(state.cells[indexAt(2.5, 0.5)]?.t, "pit");
+  assert.equal(state.cells[indexAt(1.5, 0.5)]?.t, "ground");
+  assert.equal(state.cells[indexAt(2.5, 0.5)]?.t, "ground");
+  assert.equal(countPits(state), 0);
 
   for (let i = 0; i < 40; i += 1) state = step(state, [{ id: "a", moveX: 1, moveZ: 0, cast: false }]);
   const body = state.actors[0];
   assert.ok(body);
-  assert.ok(body.x < 1, `center entered the pit (${body.x})`);
-  assert.notEqual(state.cells[indexAt(body.x, body.z)]?.t, "pit");
+  assert.ok(body.x > 1, `ground no longer blocks the move (${body.x})`);
 });
 
-test("shatter under the boss also drops them in the pit", () => {
+test("shatter under the boss does not open a pit", () => {
   let state = createMatch();
   state = addActor(state, actor("a", BOSS_SPAWN_X, BOSS_SPAWN_Z - 1, FACE_Z, "shatter"));
   state = step(state, [{ id: "a", moveX: 0, moveZ: 0, cast: true }]);
   state = windup(state);
-  assert.equal(state.boss.hp, 0);
-  assert.equal(state.boss.alive, false);
-  assert.ok(SHATTER_DAMAGE + BOSS_PIT_DAMAGE >= BOSS_HP);
+  assert.equal(countPits(state), 0);
+  assert.equal(state.boss.alive, true);
+  assert.ok(state.boss.hp <= BOSS_HP);
 });
 
-test("a second shatter during the cooldown does not add pits", () => {
+test("a second shatter during the cooldown does not add rubble", () => {
   let state = createMatch();
   state = addActor(state, actor("a", 0.5, 0.5, FACE_X, "shatter"));
   state = step(state, [{ id: "a", moveX: 0, moveZ: 0, cast: true }]);
   state = windup(state);
-  const pits = countPits(state);
-  assert.equal(pits, 2);
+  assert.equal(countRubble(state), 0);
   state = step(state, [{ id: "a", moveX: 0, moveZ: 1, cast: true }]);
   state = windup(state);
-  assert.equal(countPits(state), pits);
+  assert.equal(countRubble(state), 0);
   assert.equal(state.cells[indexAt(0.5, 1.5)]?.t, "ground");
   assert.equal(state.cells[indexAt(0.5, 2.5)]?.t, "ground");
 });
@@ -92,8 +90,8 @@ test("a second shatter during the cooldown does not add pits", () => {
 test("ember fire reaches a neighbor, skips pits, and stays within manhattan 3", () => {
   let state = createMatch();
   state = addActor(state, actor("s", 0.5, 0.5, FACE_X, "shatter"));
-  state = step(state, [{ id: "s", moveX: 0, moveZ: 0, cast: true }]);
-  state = windup(state);
+  seedPit(state, 1.5, 0.5);
+  seedPit(state, 2.5, 0.5);
   state = addActor(state, actor("e", 0.5, 1.5, FACE_X, "ember"));
   const source = indexAt(1.5, 1.5);
   const pit = indexAt(1.5, 0.5);
@@ -130,8 +128,8 @@ test("a builder bridge lets the stopped move cross, and ember fire spreads acros
   state = addActor(state, actor("s", 0.5, 0.5, FACE_X, "shatter"));
   state = addActor(state, actor("b", 0.5, 0.5, FACE_X, "builder"));
   state = addActor(state, actor("e", 0.5, 0.5, FACE_X, "ember"));
-  state = step(state, [cmd("s", 0, 0, true)]);
-  state = windup(state);
+  seedPit(state, 1.5, 0.5);
+  seedPit(state, 2.5, 0.5);
   for (let i = 0; i < 15; i += 1) state = step(state, [cmd("s", 1, 0, false)]);
   const stopped = actorById(state, "s").x;
   assert.ok(stopped < 1, `moved into the pit (${stopped})`);
@@ -211,7 +209,7 @@ test("repeated shatter brings the boss to 0, then it respawns at full hp", () =>
   assert.equal(state.boss.hp, BOSS_HP);
 });
 
-test("shatter skill shows a pit tile to the other client", { timeout: 15_000 }, async () => {
+test("builder skill shows a wall tile to the other client", { timeout: 15_000 }, async () => {
   const server = await startGameServer({ host: "127.0.0.1", port: 0 });
   const sockets: WebSocket[] = [];
   try {
@@ -220,14 +218,14 @@ test("shatter skill shows a pit tile to the other client", { timeout: 15_000 }, 
     sockets.push(a, b);
     const seenA = collect(a);
     const seenB = collect(b);
-    a.send(JSON.stringify({ t: "join", room: "TERRAIN", role: "shatter" }));
+    a.send(JSON.stringify({ t: "join", room: "TERRAIN", role: "builder" }));
     const welcomeA = await waitFor(
       () => seenA.find((message) => message.t === "welcome"),
       2000,
       "welcome A",
     );
     if (welcomeA.t !== "welcome") throw new Error("expected welcome");
-    assert.equal(welcomeA.players.find((player) => player.id === welcomeA.id)?.role, "shatter");
+    assert.equal(welcomeA.players.find((player) => player.id === welcomeA.id)?.role, "builder");
     b.send(JSON.stringify({ t: "join", room: "TERRAIN" }));
     await waitFor(() => seenB.find((message) => message.t === "welcome"), 2000, "welcome B");
     a.send(JSON.stringify({ t: "input", seq: 1, x: 1, z: 0 }));
@@ -236,13 +234,13 @@ test("shatter skill shows a pit tile to the other client", { timeout: 15_000 }, 
       for (let i = seenB.length - 1; i >= 0; i -= 1) {
         const message = seenB[i];
         if (!message || message.t !== "snapshot") continue;
-        if (message.tiles.length === 256 && message.tiles.includes(1)) return message;
+        if (message.tiles.length === 256 && message.tiles.includes(2)) return message;
       }
       return undefined;
-    }, 2000, "pit tile");
+    }, 2000, "wall tile");
     if (snap.t !== "snapshot") throw new Error("expected snapshot");
     assert.equal(snap.tiles.length, 256);
-    assert.equal(snap.tiles.includes(1), true);
+    assert.equal(snap.tiles.includes(2), true);
   } finally {
     for (const socket of sockets) socket.terminate();
     await server.close();
@@ -308,26 +306,19 @@ test("shatter knockback slides a minion into the new pit", () => {
   const cast = minionById(state, 1);
   assert.equal(cast.alive, true);
   assert.ok(cast.x > before, `minion did not move on the resolve tick (${cast.x} vs ${before})`);
-  assert.equal(state.cells[indexAt(cast.x, cast.z)]?.t === "pit", false);
+  assert.equal(state.cells[indexAt(cast.x, cast.z)]?.t, "ground");
   const player = actorById(state, "a");
-  let steps = 0;
-  while (minionById(state, 1).alive && steps < KNOCK_TICKS) {
-    state = step(state, []);
-    steps += 1;
-  }
-  assert.equal(minionById(state, 1).alive, false);
-  assert.ok(steps >= 2, `minion died without a slide (${steps})`);
+  for (let i = 0; i < KNOCK_TICKS; i += 1) state = step(state, []);
+  assert.equal(minionById(state, 1).alive, true);
+  assert.equal(countPits(state), 0);
   assert.equal(actorById(state, "a").x, player.x);
   assert.equal(actorById(state, "a").z, player.z);
 });
 
 test("a builder wall pushes a minion forward into a pit", () => {
   let state = createMatch();
-  state = addActor(state, actor("s", 0.5, 1.5, FACE_Z, "shatter"));
-  state = step(state, [cmd("s", 0, 0, true)]);
-  state = windup(state);
+  seedPit(state, 0.5, 2.5);
   assert.equal(state.cells[indexAt(0.5, 2.5)]?.t, "pit");
-  state = removeActor(state, "s");
   state = addActor(state, actor("b", 0.5, 0.05, FACE_Z, "builder"));
   placeMinion(state, 1, 0.5, 1.5);
   state = step(state, [cmd("b", 0, 0, true)]);
@@ -348,8 +339,7 @@ test("a builder wall pushes a minion forward into a pit", () => {
 test("a pit returns to ground after PIT_RECOVER_TICKS and warns first", () => {
   let state = createMatch();
   state = addActor(state, actor("a", 0.5, 0.5, FACE_X, "shatter"));
-  state = step(state, [cmd("a", 0, 0, true)]);
-  state = windup(state);
+  seedPit(state, 1.5, 0.5);
   const pit = indexAt(1.5, 0.5);
   assert.equal(state.cells[pit]?.t, "pit");
   for (let i = 0; i < PIT_RECOVER_TICKS - PIT_WARN_TICKS - 1; i += 1) state = step(state, []);
@@ -365,8 +355,7 @@ test("a pit returns to ground after PIT_RECOVER_TICKS and warns first", () => {
 test("a player standing on a recovering pit can walk away", () => {
   let state = createMatch();
   state = addActor(state, actor("a", 0.5, 0.5, FACE_X, "shatter"));
-  state = step(state, [cmd("a", 0, 0, true)]);
-  state = windup(state);
+  seedPit(state, 1.5, 0.5);
   const body = actorById(state, "a");
   body.x = 1.5;
   body.z = 0.5;
@@ -382,8 +371,7 @@ test("a bridge keeps the pit timer and becomes ground under whoever is standing 
   let state = createMatch();
   state = addActor(state, actor("s", 0.5, 0.5, FACE_X, "shatter"));
   state = addActor(state, actor("b", 0.5, 0.5, FACE_X, "builder"));
-  state = step(state, [cmd("s", 0, 0, true)]);
-  state = windup(state);
+  seedPit(state, 1.5, 0.5);
   const pit = state.cells[indexAt(1.5, 0.5)];
   assert.equal(pit?.t, "pit");
   const until = pit?.t === "pit" ? pit.until : 0;
@@ -403,8 +391,7 @@ test("a bridge keeps the pit timer and becomes ground under whoever is standing 
 test("falling into a pit kills a minion, and the boss loses 50 then stands on floor", () => {
   let state = createMatch();
   state = addActor(state, actor("a", 0.5, 0.5, FACE_X, "shatter"));
-  state = step(state, [cmd("a", 0, 0, true)]);
-  state = windup(state);
+  seedPit(state, 1.5, 0.5);
   placeMinion(state, 1, 1.5, 0.5);
   state = step(state, []);
   assert.equal(minionById(state, 1).alive, false);
@@ -440,7 +427,7 @@ test("switching role spends that role's cooldown and leaves the others", () => {
   state = windup(state);
   assert.equal(state.cells[indexAt(0.5, 1.5)]?.t, "wall");
   const pits = countPits(state);
-  assert.equal(pits, 2);
+  assert.equal(pits, 0);
   state = setActorRole(state, "a", "shatter");
   state = step(state, [cmd("a", 0, 0, true)]);
   state = windup(state);
@@ -561,6 +548,14 @@ function manhattan(a: number, b: number): number {
 
 function countPits(state: SimState): number {
   return state.cells.filter((cell) => cell.t === "pit").length;
+}
+
+function countRubble(state: SimState): number {
+  return state.cells.filter((cell) => cell.t === "rubble").length;
+}
+
+function seedPit(state: SimState, x: number, z: number): void {
+  state.cells[indexAt(x, z)] = { t: "pit", until: state.tick + PIT_RECOVER_TICKS };
 }
 
 function hasFire(cell: Cell): boolean {
