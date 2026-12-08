@@ -8,10 +8,11 @@ import {
   PLAYER_SPAWNS,
   addActor,
   createMatch,
+  chargeMark,
+  encodeGlance,
   encodeTiles,
   emptyCooldowns,
   isSkillSlot,
-  RHINO_CHARGE,
   pureCells,
   removeActor,
   restartMatch,
@@ -308,11 +309,13 @@ export function startGameServer(options: { host: string; port: number }): Promis
     if (existing) return existing;
     const clock = riftClockFromEnv(process.env);
     const proof = process.env.BIP_BEAST_PROOF === "1";
+    const crowd = process.env.BIP_CROWD === "1";
     const room: Room = {
       code,
       sim: createMatch({
         ...(clock ? { clock } : {}),
         ...(proof ? { proof: true } : {}),
+        ...(crowd && !proof ? { crowd: true, layout: [] } : {}),
       }),
       fx: [],
       impact: 0,
@@ -389,6 +392,8 @@ function snapshotPlayers(room: Room): PlayerState[] {
 
 function worldFields(room: Room): {
   tiles: ReturnType<typeof encodeTiles>;
+  rise: number[];
+  heat: number[];
   boss: BossView;
   minions: MinionView[];
   casts: CastView[];
@@ -405,6 +410,7 @@ function worldFields(room: Room): {
   const tick = room.sim.tick;
   return {
     tiles: encodeTiles(room.sim.cells, tick),
+    ...encodeGlance(room.sim.cells, tick),
     minions: room.sim.minions
       .filter((minion) => minion.alive)
       .map((minion) => ({
@@ -417,7 +423,7 @@ function worldFields(room: Room): {
         windup: windupView(minion.telegraph),
         kind: minion.kind,
         pose: minionPose(minion, tick),
-        line: chargeLine(minion),
+        line: chargeLine(minion, tick),
       })),
     boss: {
       x: round3(boss.x),
@@ -454,10 +460,16 @@ function minionPose(minion: SimState["minions"][number], tick: number): MinionVi
   return "walk";
 }
 
-function chargeLine(minion: SimState["minions"][number]): MinionView["line"] {
-  if (minion.kind !== "rhino" || (minion.act.t !== "windup" && minion.act.t !== "charge")) return null;
-  const len = minion.act.t === "charge" ? minion.act.left : RHINO_CHARGE;
-  return { x: round3(minion.x), z: round3(minion.z), yaw: round3(Math.atan2(minion.act.dx, minion.act.dz)), len: round3(len) };
+function chargeLine(minion: SimState["minions"][number], tick: number): MinionView["line"] {
+  const mark = chargeMark(minion, tick);
+  if (!mark) return null;
+  return {
+    x: round3(mark.x),
+    z: round3(mark.z),
+    yaw: round3(mark.yaw),
+    len: round3(mark.len),
+    fill: round3(mark.fill),
+  };
 }
 
 function windupView(mark: Telegraph | null): WindupView | null {

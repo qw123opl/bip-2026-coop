@@ -7,7 +7,6 @@ import {
   Mesh,
   MeshLambertMaterial,
   Object3D,
-  Scene,
   SphereGeometry,
 } from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
@@ -19,7 +18,7 @@ const lanternGlow = new MeshLambertMaterial({
   emissiveIntensity: 0.85,
 });
 
-export function buildScenery(scene: Scene): void {
+export function buildScenery(scene: Object3D): void {
   const dirt = new Mesh(new BoxGeometry(48, 0.4, 48), lambert(DIRT));
   dirt.position.y = -0.95;
   scene.add(dirt);
@@ -81,7 +80,7 @@ function buildLantern(x: number, z: number): Group {
   return group;
 }
 
-function buildBamboo(scene: Scene): void {
+function buildBamboo(scene: Object3D): void {
   const mesh = new InstancedMesh(new CylinderGeometry(0.06, 0.08, 2.2, 6), lambert(BAMBOO), 8);
   const dummy = new Object3D();
   const spots: Array<[number, number]> = [

@@ -401,6 +401,19 @@ body {
   padding: 12px 16px;
 }
 
+body.bare #topbar,
+body.bare #hint,
+body.bare #banner,
+body.bare #toast,
+body.bare #victory,
+body.bare #stick,
+body.bare #role-switch,
+body.bare #skills,
+body.bare #role-picker,
+body.bare #floaters {
+  display: none;
+}
+
 @media (max-height: 420px) {
   #hint {
     display: none;

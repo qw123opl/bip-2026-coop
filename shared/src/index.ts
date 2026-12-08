@@ -28,6 +28,7 @@ export {
   PARTICLE_CAP,
   SHAKE,
   aimStick,
+  castFacing,
   circleHits,
   clampAim,
   planCast,
@@ -124,6 +125,7 @@ export {
   type TickCommand,
   type TickResult,
 } from "./sim";
+export { chargeMark, encodeGlance, magmaLook, TERRAIN_SHAPE, type TerrainShape } from "./readout";
 export {
   ASH_TICKS,
   DEFAULT_RIFT_CLOCK,
@@ -191,7 +193,7 @@ export type ClientMessage =
 
 export type MinionPose = "walk" | "windup" | "charge" | "stun";
 
-export type ChargeLine = { x: number; z: number; yaw: number; len: number };
+export type ChargeLine = { x: number; z: number; yaw: number; len: number; fill: number };
 
 export type MinionView = {
   id: number;
@@ -229,6 +231,8 @@ export type ServerMessage =
       pure: number[];
       warn: number[];
       victory: { seconds: number } | null;
+      rise: number[];
+      heat: number[];
     }
   | {
       t: "snapshot";
@@ -248,6 +252,8 @@ export type ServerMessage =
       pure: number[];
       warn: number[];
       victory: { seconds: number } | null;
+      rise: number[];
+      heat: number[];
     }
   | { t: "reject"; reason: "full" | "bad_room" };
 
