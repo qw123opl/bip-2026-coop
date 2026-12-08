@@ -6,6 +6,7 @@ import {
   DEFAULT_RIFT_CLOCK,
   ENEMY_CAP,
   FAST_RIFT_CLOCK,
+  MINION_RESPAWN_TICKS,
   HANDOFF_AFTER_TICKS,
   PLAYER_MAX_HP,
   PLAYER_SPAWNS,
@@ -71,6 +72,25 @@ test("each open rift spawns one enemy after 6 seconds, and spawning stops at 12"
   const capped = alive(state);
   state = until(state, state.tick + 6 * TICK_RATE);
   assert.equal(alive(state), capped);
+});
+
+test("a dead enemy still holds a slot, so a rift cannot push the field past 12", () => {
+  let state = createMatch();
+  state = until(state, 24 * TICK_RATE);
+  assert.equal(state.minions.length, ENEMY_CAP);
+  const victim = state.minions.find((minion) => minion.alive);
+  if (!victim) throw new Error("missing enemy");
+  const nextSpawn = Math.min(...state.rifts.map((rift) => rift.nextSpawnAt));
+  victim.alive = false;
+  victim.respawnAt = nextSpawn + MINION_RESPAWN_TICKS;
+  const ids = state.minions.map((minion) => minion.id);
+  state = until(state, victim.respawnAt);
+  assert.equal(state.minions.length, ENEMY_CAP);
+  assert.equal(alive(state), ENEMY_CAP);
+  assert.deepEqual(
+    state.minions.map((minion) => minion.id),
+    ids,
+  );
 });
 
 test("mud flattens wall, rubble, magma, and shell inside 1.5 cells, leaves obsidian, and warns for 1 second", () => {

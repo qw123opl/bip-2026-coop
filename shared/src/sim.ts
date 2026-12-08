@@ -800,7 +800,7 @@ function makeMinion(id: number, x: number, z: number): Minion {
 
 function stepRifts(state: SimState, fx: FxEvent[]): Impact {
   if (state.victory) return IMPACT.none;
-  let room = state.minions.filter((minion) => minion.alive && minion.ashUntil === 0).length;
+  let room = state.minions.length;
   for (const rift of state.rifts) {
     if (rift.phase === "sealed") continue;
     if (rift.phase === "open" && state.tick >= rift.nextMudAt - state.clock.warnTicks) rift.phase = "warning";
