@@ -246,6 +246,78 @@ test("rifts cycle grunt, grunt, ooze, grunt, rhino, and respect the caps", () =>
   assert.equal(aliveKind(state, "ooze"), OOZE_CAP);
 });
 
+test("a proof room waits, then shows obsidian, a blocked ooze, cool crust, and a burn", () => {
+  let state = createMatch({ proof: true });
+  const proof = state.proof;
+  assert.ok(proof);
+  assert.equal(state.rifts.length, 0);
+  assert.equal(state.boss.alive, false);
+  const rhinoHp = state.minions.find((minion) => minion.id === 1)?.hp;
+  state = until(state, 8 * TICK_RATE);
+  assert.equal(state.minions.find((minion) => minion.id === 1)?.act.t, "windup");
+  assert.equal(state.minions.find((minion) => minion.id === 2)?.x, -5.2);
+  assert.equal(state.minions.find((minion) => minion.id === 3)?.x, 3.6);
+  assert.equal(state.cells[indexAt(3.5, -0.5)]?.t, "obsidian");
+  const cool = state.cells[proof.coolIndex];
+  assert.equal(cool?.t, "magma");
+  if (cool?.t === "magma") assert.equal(cool.heat, 50);
+  assert.equal(state.cells[proof.mudIndex]?.t, "mud");
+
+  state = addActor(state, actor("p", proof.rhinoWatch.x, proof.rhinoWatch.z, 0, "builder"));
+  state = until(state, state.tick + 80);
+  const rhino = state.minions.find((minion) => minion.id === 1);
+  assert.ok(rhino);
+  assert.equal(state.cells[indexAt(3.5, -0.5)]?.t, "obsidian");
+  assert.equal(rhino.hp, (rhinoHp ?? 0) - 36);
+  assert.ok(rhino.stunUntil > state.tick);
+
+  state.actors[0]!.x = proof.wallWatch.x;
+  state.actors[0]!.z = proof.wallWatch.z;
+  let pressed = false;
+  for (let i = 0; i < 90; i += 1) {
+    state = step(state, []);
+    const ooze = state.minions.find((minion) => minion.id === 2);
+    assert.ok(ooze);
+    assert.ok(ooze.x < -3.9, `ooze crossed the wall at ${ooze.x}`);
+    if (ooze.x > -4.85) pressed = true;
+  }
+  assert.equal(pressed, true);
+
+  state.actors[0]!.x = proof.coolWatch.x;
+  state.actors[0]!.z = proof.coolWatch.z;
+  state = step(state, []);
+  assert.equal(state.cells[proof.coolIndex]?.t, "magma");
+  let shell = false;
+  for (let i = 0; i < 120; i += 1) {
+    state = step(state, []);
+    if (state.cells[proof.coolIndex]?.t === "shell") {
+      shell = true;
+      break;
+    }
+  }
+  assert.equal(shell, true);
+  const quencher = state.minions.find((minion) => minion.id === 3);
+  assert.ok(quencher);
+  assert.ok(quencher.x > 3.9);
+
+  state.actors[0]!.x = proof.burnWatch.x;
+  state.actors[0]!.z = proof.burnWatch.z;
+  let burned = false;
+  for (let i = 0; i < 50; i += 1) {
+    const before = state.cells[proof.mudIndex]?.t;
+    state = step(state, []);
+    const mud = state.cells[proof.mudIndex];
+    if (mud?.t === "magma") {
+      assert.equal(before, "mud");
+      assert.equal(mud.heat, 90);
+      assert.equal(state.cells[proof.igniteIndex]?.t, "magma");
+      burned = true;
+      break;
+    }
+  }
+  assert.equal(burned, true);
+});
+
 function arena(): SimState {
   const state = createMatch({ layout: [] });
   state.boss.alive = false;

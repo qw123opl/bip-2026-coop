@@ -307,9 +307,13 @@ export function startGameServer(options: { host: string; port: number }): Promis
     const existing = rooms.get(code);
     if (existing) return existing;
     const clock = riftClockFromEnv(process.env);
+    const proof = process.env.BIP_BEAST_PROOF === "1";
     const room: Room = {
       code,
-      sim: createMatch(clock ? { clock } : undefined),
+      sim: createMatch({
+        ...(clock ? { clock } : {}),
+        ...(proof ? { proof: true } : {}),
+      }),
       fx: [],
       impact: 0,
       players: new Map(),

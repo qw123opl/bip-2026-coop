@@ -1304,11 +1304,93 @@ async function beasts() {
   });
 }
 
+async function proof() {
+  const dir = path.join(EVIDENCE, "beasts-proof");
+  await mkdir(dir, { recursive: true });
+  await mkdir(ARTIFACTS, { recursive: true });
+  const room = "PROOF01";
+  await withChrome(async (send) => {
+    const page = await openPage(send, `http://127.0.0.1:5173/?room=${room}&role=builder&drive=1`);
+    await waitFor(async () => {
+      const hudState = await hud(send, page);
+      return hudState.room.includes(room) && hudState.count === "1/4" ? hudState : null;
+    });
+    const frames = [];
+    await record(send, page, frames);
+    const viewOf = async () => bip(send, page);
+    await moveTo(send, page, 4.8, -2, 0.4);
+    const winding = await waitLong(async () => {
+      const view = await viewOf();
+      const rhino = view?.minions?.find((minion) => minion.id === 1 && minion.pose === "windup");
+      return rhino && cellTile(view.tiles, 3.5, -0.5) === 16 ? rhino : null;
+    }, 8000, "rhino was not winding up at the obsidian");
+    await sleep(400);
+    await screenshot(send, page, path.join(dir, "windup.png"));
+    const stunned = await waitLong(async () => {
+      const view = await viewOf();
+      const rhino = view?.minions?.find((minion) => minion.id === 1 && minion.pose === "stun");
+      return rhino && cellTile(view.tiles, 3.5, -0.5) === 16 ? rhino : null;
+    }, 8000, "obsidian hit did not stun the rhino");
+    await moveTo(send, page, 6, -1.3, 0.4);
+    await sleep(300);
+    await screenshot(send, page, path.join(dir, "obsidian.png"));
+    await moveTo(send, page, -4.8, -2.2, 0.45);
+    await moveTo(send, page, -4.8, -0.2, 0.4);
+    const blocked = await waitLong(async () => {
+      const view = await viewOf();
+      const ooze = view?.minions?.find((minion) => minion.id === 2);
+      if (!ooze || cellTile(view.tiles, -3.5, 1.5) !== 2) return null;
+      return ooze.x > -4.85 && ooze.x < -3.9 && Math.abs(ooze.z - 1.5) < 0.6 ? ooze : null;
+    }, 8000, "ooze did not stop at the wall");
+    await sleep(500);
+    await screenshot(send, page, path.join(dir, "wall.png"));
+    await moveTo(send, page, 5.5, -1.5, 0.45);
+    await moveTo(send, page, 5.5, 7, 0.4);
+    const lava = await viewOf();
+    if (cellTile(lava.tiles, 5.5, 5.5) !== 14) throw new Error(`cool magma was tile ${cellTile(lava.tiles, 5.5, 5.5)} on arrival`);
+    await screenshot(send, page, path.join(dir, "lava.png"));
+    const crust = await waitLong(async () => {
+      const view = await viewOf();
+      return cellTile(view.tiles, 5.5, 5.5) === 15 ? view : null;
+    }, 8000, "heat 50 magma did not become crust");
+    await sleep(300);
+    await screenshot(send, page, path.join(dir, "crust.png"));
+    await moveTo(send, page, 5.5, -3.6, 0.4);
+    const mud = await viewOf();
+    if (cellTile(mud.tiles, 5.5, -5.5) !== 18) throw new Error(`mud was tile ${cellTile(mud.tiles, 5.5, -5.5)} on arrival`);
+    await screenshot(send, page, path.join(dir, "mud.png"));
+    const burned = await waitLong(async () => {
+      const view = await viewOf();
+      return cellTile(view.tiles, 5.5, -5.5) === 14 && cellTile(view.tiles, 4.5, -5.5) === 14 ? view : null;
+    }, 8000, "heat 90 magma did not burn the mud");
+    await sleep(300);
+    await screenshot(send, page, path.join(dir, "burn.png"));
+    const mp4 = await finishRecording(send, page, frames, dir, "beasts-proof.mp4");
+    for (const name of ["windup.png", "obsidian.png", "wall.png", "lava.png", "crust.png", "mud.png", "burn.png"]) {
+      await copyFile(path.join(dir, name), path.join(ARTIFACTS, `proof-${name}`));
+    }
+    await copyFile(mp4, path.join(ARTIFACTS, "beasts-proof.mp4"));
+    const report = {
+      room,
+      flag: "BIP_BEAST_PROOF=1",
+      frames: frames.length,
+      winding,
+      stunned,
+      blocked,
+      crust: cellTile(crust.tiles, 5.5, 5.5),
+      burned: cellTile(burned.tiles, 5.5, -5.5),
+      hud: await hud(send, page),
+    };
+    await writeFile(path.join(dir, "hud.json"), `${JSON.stringify(report, null, 2)}\n`);
+    console.log(JSON.stringify(report));
+  });
+}
+
 const command = process.argv[2];
-const commands = { doctor, "two-players": twoPlayers, move: moveStick, skill: skillButton, play, fps, combos, cycle, rifts, beasts };
+const commands = { doctor, "two-players": twoPlayers, move: moveStick, skill: skillButton, play, fps, combos, cycle, rifts, beasts, proof };
 const run = commands[command];
 if (!run) {
-  console.error("usage: drive.mjs doctor|two-players|move|skill|play|fps|combos|cycle|rifts|beasts");
+  console.error("usage: drive.mjs doctor|two-players|move|skill|play|fps|combos|cycle|rifts|beasts|proof");
   process.exit(2);
 }
 run().catch((error) => {

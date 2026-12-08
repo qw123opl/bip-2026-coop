@@ -25,8 +25,10 @@ A rift cycles grunts, oozes, and rhinos. A rhino winds up, then charges in a str
 ## Driving it with drive.mjs
 
 - Launch with `BIP_RIFT_FAST=1` so a rhino and an ooze appear within a few seconds. A room started without that variable keeps the 6 second spawn.
+- Launch with `BIP_BEAST_PROOF=1` for the four set pieces. That room has no rifts. Each beat starts when the player stands on its mark. The cool magma stays at heat 50 until mud touches it. The rhino stays stunned after the obsidian hit so it does not walk into the later shots.
 - `drive.mjs doctor` reports health, vite, and ownedByThisRun.
 - **The slice.** Run `node .cursor/skills/verify-bip/scripts/drive.mjs beasts`.
+- **The four beats.** Run `node .cursor/skills/verify-bip/scripts/drive.mjs proof`.
 
 ## Gotchas
 

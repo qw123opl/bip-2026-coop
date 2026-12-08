@@ -220,6 +220,23 @@ export type SimState = {
   layout: RiftSpec[];
   victory: Victory | null;
   brood: number;
+  proof: BeastProof | null;
+};
+
+/** Dev-only set pieces. A player standing on a watch mark starts that beat. */
+type BeastProof = {
+  coolIndex: number;
+  lureIndex: number;
+  igniteIndex: number;
+  mudIndex: number;
+  rhinoWatch: { x: number; z: number };
+  wallWatch: { x: number; z: number };
+  coolWatch: { x: number; z: number };
+  burnWatch: { x: number; z: number };
+  rhinoArmed: number;
+  wallArmed: boolean;
+  coolArmed: boolean;
+  burnArmed: number;
 };
 
 export type TickCommand = { id: string; moveX: number; moveZ: number; cast: boolean; aim?: AimPoint | null };
@@ -262,14 +279,15 @@ const NEIGHBORS: ReadonlyArray<readonly [number, number]> = [
   [0, -1],
 ];
 
-export function createMatch(options?: { clock?: RiftClock; layout?: readonly RiftSpec[] }): SimState {
+export function createMatch(options?: { clock?: RiftClock; layout?: readonly RiftSpec[]; proof?: boolean }): SimState {
   const cells: Cell[] = [];
   for (let n = 0; n < GRID_SIZE * GRID_SIZE; n += 1) {
     cells.push({ t: "ground", fire: null, rubbleUntil: 0 });
   }
   const clock = options?.clock ?? DEFAULT_RIFT_CLOCK;
-  const layout = [...(options?.layout ?? RIFT_LAYOUT)];
-  return {
+  const proof = options?.proof === true;
+  const layout = [...(proof ? [] : (options?.layout ?? RIFT_LAYOUT))];
+  const state: SimState = {
     tick: 0,
     cells,
     actors: [],
@@ -294,11 +312,14 @@ export function createMatch(options?: { clock?: RiftClock; layout?: readonly Rif
     layout,
     victory: null,
     brood: 0,
+    proof: null,
   };
+  if (proof) stampBeastProof(state);
+  return state;
 }
 
 export function restartMatch(state: SimState): SimState {
-  const fresh = createMatch({ clock: state.clock, layout: state.layout });
+  const fresh = createMatch({ clock: state.clock, layout: state.layout, proof: state.proof !== null });
   fresh.actors = state.actors.map((actor) => ({
     ...actor,
     hp: actor.maxHp,
@@ -402,6 +423,7 @@ export function simulateTick(state: SimState, commands: TickCommand[]): TickResu
   }
 
   impact = stronger(impact, stepMinions(next, fx));
+  stepProof(next);
   resolveMud(next);
   impact = stronger(impact, stepRifts(next, fx));
   if (resolveBossPit(next, fx)) impact = stronger(impact, IMPACT.pit);
@@ -828,6 +850,88 @@ function hpFor(kind: EnemyKind): number {
   if (kind === "rhino") return RHINO_HP;
   if (kind === "ooze") return OOZE_HP;
   return MINION_HP;
+}
+
+const PROOF_HOLD = 1_000_000;
+
+function stampBeastProof(state: SimState): void {
+  state.boss.alive = false;
+  state.boss.hp = 0;
+  state.boss.respawnAt = PROOF_HOLD;
+  state.cells[11 + 7 * GRID_SIZE] = { t: "obsidian", thick: false };
+  for (const k of [8, 9, 10]) state.cells[4 + k * GRID_SIZE] = { t: "wall", readyAt: 0, by: "proof" };
+  const lure = 6 + 9 * GRID_SIZE;
+  state.cells[lure] = { t: "magma", heat: 100, bank: 0, born: 0, by: "proof-lure" };
+  const cool = 13 + 13 * GRID_SIZE;
+  state.cells[cool] = { t: "magma", heat: 50, bank: 0, born: 0, by: "proof-cool" };
+  const mud = 13 + 2 * GRID_SIZE;
+  state.cells[mud] = { t: "mud", until: PROOF_HOLD };
+  const rhino = makeMinion(1, 3.5, -3.5, "rhino");
+  rhino.act = { t: "windup", dx: 0, dz: 1, until: PROOF_HOLD };
+  const wallOoze = makeMinion(2, -5.2, 1.5, "ooze");
+  wallOoze.stunUntil = PROOF_HOLD;
+  const coolOoze = makeMinion(3, 3.6, 5.5, "ooze");
+  coolOoze.stunUntil = PROOF_HOLD;
+  state.minions = [rhino, wallOoze, coolOoze];
+  state.proof = {
+    coolIndex: cool,
+    lureIndex: lure,
+    igniteIndex: 12 + 2 * GRID_SIZE,
+    mudIndex: mud,
+    rhinoWatch: { x: 4.8, z: -2 },
+    wallWatch: { x: -4.8, z: -0.2 },
+    coolWatch: { x: 5.5, z: 7 },
+    burnWatch: { x: 5.5, z: -3.6 },
+    rhinoArmed: 0,
+    wallArmed: false,
+    coolArmed: false,
+    burnArmed: 0,
+  };
+}
+
+function stepProof(state: SimState): void {
+  const proof = state.proof;
+  if (!proof) return;
+  const cool = state.cells[proof.coolIndex];
+  if (cool?.t === "magma" && cool.by === "proof-cool") {
+    cool.heat = 50;
+    cool.bank = 0;
+  }
+  const lure = state.cells[proof.lureIndex];
+  if (lure?.t === "magma" && lure.by === "proof-lure") {
+    lure.heat = 100;
+    lure.bank = 0;
+  }
+  const rhino = state.minions.find((minion) => minion.id === 1);
+  if (proof.rhinoArmed === 0 && nearWatch(state, proof.rhinoWatch)) {
+    if (rhino?.act.t === "windup") rhino.act.until = state.tick + 45;
+    proof.rhinoArmed = state.tick;
+  }
+  if (rhino && proof.rhinoArmed > 0 && rhino.act.t === "seek" && rhino.stunUntil > state.tick) {
+    rhino.stunUntil = state.tick + PROOF_HOLD;
+  }
+  if (!proof.wallArmed && nearWatch(state, proof.wallWatch)) {
+    const ooze = state.minions.find((minion) => minion.id === 2);
+    if (ooze) ooze.stunUntil = state.tick;
+    proof.wallArmed = true;
+  }
+  if (!proof.coolArmed && nearWatch(state, proof.coolWatch)) {
+    const ooze = state.minions.find((minion) => minion.id === 3);
+    if (ooze) ooze.stunUntil = state.tick;
+    proof.coolArmed = true;
+  }
+  if (proof.burnArmed === 0 && nearWatch(state, proof.burnWatch)) proof.burnArmed = state.tick;
+  else if (proof.burnArmed > 0 && state.tick >= proof.burnArmed + TICK_RATE) {
+    const cell = state.cells[proof.igniteIndex];
+    if (cell?.t === "ground") {
+      state.cells[proof.igniteIndex] = { t: "magma", heat: 90, bank: 0, born: state.tick, by: "proof-hot" };
+    }
+    proof.burnArmed = -1;
+  }
+}
+
+function nearWatch(state: SimState, watch: { x: number; z: number }): boolean {
+  return state.actors.some((actor) => Math.hypot(actor.x - watch.x, actor.z - watch.z) < 0.7);
 }
 
 function makeMinion(id: number, x: number, z: number, kind: EnemyKind = "grunt"): Minion {
