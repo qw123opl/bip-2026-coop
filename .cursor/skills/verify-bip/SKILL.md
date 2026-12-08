@@ -42,6 +42,8 @@ node .cursor/skills/verify-bip/scripts/drive.mjs skill
 node .cursor/skills/verify-bip/scripts/drive.mjs play
 node .cursor/skills/verify-bip/scripts/drive.mjs fps
 node .cursor/skills/verify-bip/scripts/drive.mjs combos
+node .cursor/skills/verify-bip/scripts/drive.mjs cycle
+node .cursor/skills/verify-bip/scripts/drive.mjs rifts
 ```
 
 `two-players` opens two contexts on `http://127.0.0.1:5173/?room=VERIFY`. Each HUD must read `房間 VERIFY` and `2/4`.
@@ -120,7 +122,7 @@ Run cleanup after a failed attempt too, so the next attempt is not looking at a 
 ## Helpers
 
 - `.cursor/skills/verify-bip/scripts/launch.sh` starts the dev stack.
-- `.cursor/skills/verify-bip/scripts/drive.mjs` is `doctor`, `two-players`, `move`, `skill`, `play`, `fps`, or `combos`.
+- `.cursor/skills/verify-bip/scripts/drive.mjs` is `doctor`, `two-players`, `move`, `skill`, `play`, `fps`, `combos`, `cycle`, or `rifts`.
 - `.cursor/skills/verify-bip/scripts/checks.sh` runs tests, typecheck, and gitleaks.
 - `.cursor/skills/verify-bip/scripts/playtest.mjs` starts the tunnel. `--once` stops after the first health line.
 - `.cursor/skills/verify-bip/scripts/tools.mjs` prints the path of `gitleaks` or `cloudflared`, downloading it first.

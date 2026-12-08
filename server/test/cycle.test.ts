@@ -291,7 +291,7 @@ function cmd(id: string, x = 0, z = 0): TickCommand {
 }
 
 function actor(id: string, x: number, z: number, yaw: number, role: Actor["role"]): Actor {
-  return { id, x, z, yaw, role, cd: emptyCooldowns() };
+  return { id, x, z, yaw, role, cd: emptyCooldowns(), hp: 100, maxHp: 100, pureStay: 0 };
 }
 
 function move(state: SimState, id: string, x: number, z: number): void {

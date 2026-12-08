@@ -1,4 +1,5 @@
 import type { Impact } from "./combat";
+import type { RiftView } from "./rift";
 import type { FxEvent, FxKind, Role, TileCode } from "./sim";
 
 export type { FxEvent, FxKind, Role, TileCode };
@@ -11,7 +12,7 @@ export {
   clamp,
   stepMovement,
 } from "./move";
-export { GRID_ORIGIN, GRID_SIZE } from "./grid";
+export { GRID_ORIGIN, GRID_SIZE, cellCenter } from "./grid";
 export {
   AIM_CANCEL,
   AIM_RANGE,
@@ -84,9 +85,13 @@ export {
   emptyCooldowns,
   encodeTiles,
   isPitTile,
+  pureCells,
   removeActor,
+  restartMatch,
+  riftViews,
   setActorRole,
   simulateTick,
+  warnCells,
   type Actor,
   type Boss,
   type Cell,
@@ -100,6 +105,26 @@ export {
   type TickCommand,
   type TickResult,
 } from "./sim";
+export {
+  ASH_TICKS,
+  DEFAULT_RIFT_CLOCK,
+  ENEMY_CAP,
+  FAST_RIFT_CLOCK,
+  MUD_RADIUS,
+  PLAYER_MAX_HP,
+  PLAYER_SPAWNS,
+  PURE_RADIUS,
+  RIFT_LAYOUT,
+  SPAWN_CLEARANCE,
+  cellDistance,
+  riftClockFromEnv,
+  touchesRift,
+  type Rift,
+  type RiftClock,
+  type RiftSpec,
+  type RiftView,
+  type Victory,
+} from "./rift";
 
 export const MAX_PLAYERS = 4;
 export const SKILL_FLASH_TICKS = 12;
@@ -118,6 +143,8 @@ export type PlayerState = {
   skill: 0 | SkillSlot;
   role: Role;
   cd: number;
+  hp: number;
+  maxHp: number;
 };
 
 export type WindupView = { x: number; z: number; r: number; phase: "windup" | "strike" };
@@ -140,9 +167,18 @@ export type ClientMessage =
   | { t: "join"; room?: string; resume?: string; role?: Role }
   | { t: "input"; seq: number; x: number; z: number }
   | { t: "skill"; slot: SkillSlot; x?: number; z?: number }
-  | { t: "role"; role: Role };
+  | { t: "role"; role: Role }
+  | { t: "restart" };
 
-export type MinionView = { id: number; x: number; z: number; yaw: number; flash: boolean; windup: WindupView | null };
+export type MinionView = {
+  id: number;
+  x: number;
+  z: number;
+  yaw: number;
+  flash: boolean;
+  ash: boolean;
+  windup: WindupView | null;
+};
 
 export type ServerMessage =
   | {
@@ -163,6 +199,10 @@ export type ServerMessage =
       combos: number;
       /** Same as impact > 0. Kept for readers that predate impact. */
       shake: boolean;
+      rifts: RiftView[];
+      pure: number[];
+      warn: number[];
+      victory: { seconds: number } | null;
     }
   | {
       t: "snapshot";
@@ -178,6 +218,10 @@ export type ServerMessage =
       combos: number;
       /** Same as impact > 0. Kept for readers that predate impact. */
       shake: boolean;
+      rifts: RiftView[];
+      pure: number[];
+      warn: number[];
+      victory: { seconds: number } | null;
     }
   | { t: "reject"; reason: "full" | "bad_room" };
 

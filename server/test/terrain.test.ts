@@ -500,7 +500,7 @@ test("ember fire and a builder wall each reduce boss hp by their constants", () 
 });
 
 function actor(id: string, x: number, z: number, yaw: number, role: Actor["role"]): Actor {
-  return { id, x, z, yaw, role, cd: emptyCooldowns() };
+  return { id, x, z, yaw, role, cd: emptyCooldowns(), hp: 100, maxHp: 100, pureStay: 0 };
 }
 
 function placeMinion(state: SimState, id: number, x: number, z: number): void {

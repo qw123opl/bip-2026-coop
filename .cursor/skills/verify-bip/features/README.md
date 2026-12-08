@@ -37,3 +37,4 @@ Each feature file starts with an H1 title and one paragraph. It then uses exactl
 - [Skill buttons](./skill-button.md) covers pressing skill 1.
 - [Terrain combos](./terrain-combos.md) covers wall slam, lava, and funnel, plus the room combo count.
 - [Terrain cycle](./terrain-cycle.md) covers the wall, rubble, magma, and obsidian loop, including one missed handoff and one landed handoff.
+- [Rift seal](./rifts.md) covers rift spawns, mud, sealing, pure ground, and the clear screen.
