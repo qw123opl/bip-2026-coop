@@ -246,6 +246,50 @@ test("rifts cycle grunt, grunt, ooze, grunt, rhino, and respect the caps", () =>
   assert.equal(aliveKind(state, "ooze"), OOZE_CAP);
 });
 
+test("a waiting rhino does not revive while two rhinos are alive", () => {
+  let state = arena();
+  const waiting = pose(state, "rhino", -6, 0);
+  waiting.alive = false;
+  waiting.respawnAt = 1;
+  const held = waiting.hp;
+  state.minions.push(
+    { ...waiting, id: 8, x: 6, z: 0, alive: true, respawnAt: 0, hp: held },
+    { ...waiting, id: 9, x: 0, z: 6, alive: true, respawnAt: 0, hp: held },
+  );
+  state = until(state, 30);
+  assert.equal(aliveKind(state, "rhino"), RHINO_CAP);
+  assert.equal(state.minions.find((minion) => minion.id === waiting.id)?.alive, false);
+
+  let open = arena();
+  const solo = pose(open, "rhino", -6, 0);
+  solo.alive = false;
+  solo.respawnAt = 1;
+  open = until(open, 5);
+  assert.equal(aliveKind(open, "rhino"), 1);
+});
+
+test("a stunned or sliding ooze still takes hot magma damage", () => {
+  let state = arena();
+  const stunned = pose(state, "ooze", 0.5, 0.5);
+  stunned.stunUntil = 10_000;
+  const stunHp = stunned.hp;
+  state.cells[indexAt(0.5, 0.5)] = { t: "magma", heat: 100, bank: 0, born: 1, by: "e" };
+  state = step(state, []);
+  const afterStun = state.minions.find((minion) => minion.id === stunned.id);
+  assert.ok(afterStun);
+  assert.ok(afterStun.hp < stunHp);
+
+  let sliding = arena();
+  const shoved = pose(sliding, "ooze", 0.5, 0.5);
+  shoved.slide = { vx: 0, vz: 0, ticks: 8, by: "shatter", tagged: true };
+  const slideHp = shoved.hp;
+  sliding.cells[indexAt(0.5, 0.5)] = { t: "magma", heat: 100, bank: 0, born: 1, by: "e" };
+  sliding = step(sliding, []);
+  const afterSlide = sliding.minions.find((minion) => minion.id === shoved.id);
+  assert.ok(afterSlide);
+  assert.ok(afterSlide.hp < slideHp);
+});
+
 test("a proof room waits, then shows obsidian, a blocked ooze, cool crust, and a burn", () => {
   let state = createMatch({ proof: true });
   const proof = state.proof;

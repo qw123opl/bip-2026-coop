@@ -1011,10 +1011,12 @@ function spawnFromRift(state: SimState, rift: Rift, kind: EnemyKind): boolean {
   return true;
 }
 
-function living(state: SimState, kind: EnemyKind): number {
+function living(state: SimState, kind?: EnemyKind): number {
   let total = 0;
   for (const minion of state.minions) {
-    if (minion.alive && minion.ashUntil === 0 && minion.kind === kind) total += 1;
+    if (!minion.alive || minion.ashUntil !== 0) continue;
+    if (kind !== undefined && minion.kind !== kind) continue;
+    total += 1;
   }
   return total;
 }
@@ -1229,6 +1231,7 @@ function stepMinions(state: SimState, fx: FxEvent[]): Impact {
       if (strike(state, mark, MINION_STRIKE_DAMAGE, false, fx)) impact = stronger(impact, IMPACT.light);
     }
     if (mark?.struck && state.tick >= mark.strikeAt + BOSS_STRIKE_LINGER) minion.telegraph = null;
+    if (minion.alive && minion.kind === "ooze") scorchOoze(state, minion);
     if (centerIsPit(state, minion.x, minion.z)) killMinion(state, minion);
   }
   return impact;
@@ -1366,6 +1369,9 @@ function stepOoze(state: SimState, minion: Minion): void {
     }
   }
   paintMud(state, minion);
+}
+
+function scorchOoze(state: SimState, minion: Minion): void {
   const index = cellIndexAt(minion.x, minion.z);
   const cell = index === null ? undefined : state.cells[index];
   if (cell?.t === "magma" && cell.heat >= MUD_QUENCH) hurtMinion(state, minion, OOZE_MAGMA_DAMAGE);
@@ -1547,6 +1553,10 @@ function strike(state: SimState, mark: Telegraph, amount: number, heavy: boolean
 }
 
 function reviveMinion(state: SimState, minion: Minion): void {
+  if (!kindAllowed(state, minion.kind) || living(state) >= ENEMY_CAP) {
+    minion.respawnAt = state.tick + 1;
+    return;
+  }
   const spot = edgeSpawn(state, minion.id);
   if (!spot) {
     minion.respawnAt = state.tick + TICK_RATE;
