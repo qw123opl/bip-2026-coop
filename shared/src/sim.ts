@@ -255,7 +255,16 @@ export type FxKind =
   | "victory"
   | ComboKind;
 
-export type FxEvent = { x: number; z: number; amount: number; heavy: boolean; cell: number | null; kind?: FxKind };
+export type FxEvent = {
+  x: number;
+  z: number;
+  amount: number;
+  heavy: boolean;
+  cell: number | null;
+  kind?: FxKind;
+  dx?: number;
+  dz?: number;
+};
 
 export type TickResult = { state: SimState; fx: FxEvent[]; impact: Impact };
 
@@ -644,7 +653,16 @@ function castShatter(state: SimState, targets: number[], caster: Actor, fx: FxEv
   }
   for (const index of landed) {
     const center = cellCenter(index);
-    fx.push({ x: center.x, z: center.z, amount: 0, heavy: false, cell: index, kind: "shatter" });
+    fx.push({
+      x: center.x,
+      z: center.z,
+      amount: 0,
+      heavy: false,
+      cell: index,
+      kind: "shatter",
+      dx: axis.di,
+      dz: axis.dk,
+    });
   }
   knockMinions(state, caster, landed.length > 0 ? landed : targets);
   return strikeBoss(state, targets, SHATTER_DAMAGE, fx, "shatter");

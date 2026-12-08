@@ -28,6 +28,7 @@ export {
   PARTICLE_CAP,
   SHAKE,
   aimStick,
+  castFacing,
   circleHits,
   clampAim,
   planCast,

@@ -60,6 +60,31 @@ export function stronger(a: Impact, b: Impact): Impact {
   return a > b ? a : b;
 }
 
+/**
+ * Where the body should look while a cast plays.
+ * An unaimed tap stores the caster's own position, so the aim point is not a target.
+ * The cells already step out along yaw. Face those. Keep yaw only when nothing is ahead.
+ */
+export function castFacing(
+  x: number,
+  z: number,
+  yaw: number,
+  aimX: number,
+  aimZ: number,
+  cellX: number | null,
+  cellZ: number | null,
+): number {
+  if (cellX !== null && cellZ !== null) {
+    const dx = cellX - x;
+    const dz = cellZ - z;
+    if (dx !== 0 || dz !== 0) return Math.atan2(dx, dz);
+  }
+  const dx = aimX - x;
+  const dz = aimZ - z;
+  if (dx !== 0 || dz !== 0) return Math.atan2(dx, dz);
+  return yaw;
+}
+
 /** The cardinal step along the larger component of (dx, dz), or along yaw when the vector is zero. */
 export function aimAxis(dx: number, dz: number, yaw: number): GridStep {
   const still = dx === 0 && dz === 0;

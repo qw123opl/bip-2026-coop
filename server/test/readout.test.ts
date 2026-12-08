@@ -5,11 +5,17 @@ import {
   RHINO_WINDUP_TICKS,
   WALL_RISE_TICKS,
   addActor,
+  CAST_WINDUP_TICKS,
+  GRID_ORIGIN,
+  GRID_SIZE,
+  castFacing,
+  cellCenter,
   chargeMark,
   createMatch,
   emptyCooldowns,
   encodeGlance,
   magmaLook,
+  planCast,
   simulateTick,
   TERRAIN_SHAPE,
   type Actor,
@@ -56,6 +62,41 @@ test("a rising wall and magma publish rise and heat", () => {
   const ready = encodeGlance(state.cells, state.tick + WALL_RISE_TICKS);
   assert.equal(ready.rise[3], 1);
   assert.equal(ready.rise[0], 1);
+});
+
+test("an unaimed cast faces the cells ahead, not +Z", () => {
+  const yaw = Math.PI;
+  const plan = planCast("builder", 0.5, 0.5, yaw, null, () => false);
+  const cell = cellCenter(plan.cells[0] ?? 0);
+  const face = castFacing(0.5, 0.5, yaw, plan.aimX, plan.aimZ, cell.x, cell.z);
+  const delta = Math.atan2(Math.sin(face - yaw), Math.cos(face - yaw));
+  assert.ok(Math.abs(delta) < 0.01, `faced ${face}, yaw ${yaw}`);
+});
+
+test("shatter debris flies away from the caster who broke the wall", () => {
+  let state = arena();
+  const wall = indexAt(0.5, 0.5);
+  state.cells[wall] = { t: "wall", readyAt: 0, by: "other" };
+  const far = actor("far", 0.5, 3.5);
+  far.yaw = Math.PI;
+  const near = actor("near", 0.5, -1.5);
+  near.yaw = 0;
+  state = addActor(state, far);
+  state = addActor(state, near);
+  const aim = { x: 0.5, z: 0.5 };
+  let chips: Array<{ dx?: number; dz?: number }> = [];
+  state = step(state, [{ id: "near", moveX: 0, moveZ: 0, cast: true, aim }]);
+  for (let i = 0; i < CAST_WINDUP_TICKS; i += 1) {
+    const result = simulateTick(state, []);
+    state = result.state;
+    chips = result.fx.filter((event) => event.kind === "shatter");
+    if (chips.length > 0) break;
+  }
+  assert.ok(chips.length > 0, "the wall did not break");
+  for (const chip of chips) {
+    assert.equal(chip.dx, 0);
+    assert.ok((chip.dz ?? 0) > 0, `debris dz ${chip.dz} points at the other shatter`);
+  }
 });
 
 test("terrain shapes differ by more than color, and hot magma is taller and lighter", () => {
@@ -107,6 +148,10 @@ function beast(state: SimState) {
   const found = state.minions.find((minion) => minion.alive);
   if (!found) throw new Error("missing beast");
   return found;
+}
+
+function indexAt(x: number, z: number): number {
+  return Math.floor(x - GRID_ORIGIN) + Math.floor(z - GRID_ORIGIN) * GRID_SIZE;
 }
 
 function step(state: SimState, commands: TickCommand[]): SimState {

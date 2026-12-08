@@ -39,6 +39,7 @@ import {
   SHAKE,
   TERRAIN_SHAPE,
   TICK_DT,
+  castFacing,
   magmaLook,
   type AimPoint,
   type CastView,
@@ -346,7 +347,11 @@ function facing(
   cast: CastView | undefined,
   preview: readonly number[],
 ): number {
-  if (cast) return Math.atan2(cast.x - player.x, cast.z - player.z);
+  if (cast) {
+    const index = cast.cells[0];
+    const center = index === undefined ? null : cellCenter(index);
+    return castFacing(player.x, player.z, player.yaw, cast.x, cast.z, center?.x ?? null, center?.z ?? null);
+  }
   const cell = player.local ? preview[preview.length - 1] : undefined;
   if (cell === undefined) return player.yaw;
   const center = cellCenter(cell);
@@ -1223,9 +1228,8 @@ function noteFx(
       burst("ink", event.x, 1.5, event.z);
     }
     if (event.kind === "shatter") {
-      const caster = view.players.find((player) => player.role === "shatter");
-      const dx = caster ? event.x - caster.x : 0;
-      const dz = caster ? event.z - caster.z : 1;
+      const dx = event.dx ?? 0;
+      const dz = event.dz ?? 1;
       const len = Math.hypot(dx, dz) || 1;
       burst("debris", event.x, 0.6, event.z, { x: dx / len, z: dz / len });
     } else if (event.kind) burst(BURSTS[event.kind], event.x, event.kind === "handoff" ? 1.5 : event.amount > 0 ? 1 : 0.3, event.z);
