@@ -82,6 +82,17 @@ let lastStatus: NetStatus = {
 const world = createWorld(view);
 const sfx = createSfx();
 const pageAbort = new AbortController();
+syncViewport();
+window.addEventListener("resize", syncViewport, { signal: pageAbort.signal });
+window.visualViewport?.addEventListener("resize", syncViewport, { signal: pageAbort.signal });
+window.visualViewport?.addEventListener("scroll", syncViewport, { signal: pageAbort.signal });
+window.addEventListener(
+  "orientationchange",
+  () => {
+    requestAnimationFrame(() => requestAnimationFrame(syncViewport));
+  },
+  { signal: pageAbort.signal },
+);
 let reducedShake = readSetting(SHAKE_KEY) === "0";
 let muted = readSetting(MUTE_KEY) === "1";
 world.setReducedShake(reducedShake);
@@ -444,6 +455,15 @@ if (drive) {
       net?.switchRole(role);
     },
   });
+}
+
+function syncViewport(): void {
+  const view = window.visualViewport;
+  const root = document.documentElement;
+  root.style.setProperty("--vv-top", `${view?.offsetTop ?? 0}px`);
+  root.style.setProperty("--vv-left", `${view?.offsetLeft ?? 0}px`);
+  root.style.setProperty("--vv-w", `${view?.width ?? window.innerWidth}px`);
+  root.style.setProperty("--vv-h", `${view?.height ?? window.innerHeight}px`);
 }
 
 function roleFromQuery(): Role | null {

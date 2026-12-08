@@ -7,7 +7,8 @@
     "dev": "vite --host",
     "build": "vite build",
     "preview": "vite preview --host",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/bench.test.ts test/bench-touch.test.ts test/game-touch.test.ts"
   },
   "dependencies": {
     "@bip/shared": "*",
@@ -15,6 +16,7 @@
   },
   "devDependencies": {
     "@types/three": "^0.187.0",
+    "playwright": "^1.65.2",
     "typescript": "^5.9.3",
     "vite": "^7.2.7"
   }
