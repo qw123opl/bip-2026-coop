@@ -368,7 +368,14 @@ function publishDrive(frameView: RenderFrame): void {
     role: player.role,
     local: player.local,
   }));
-  driveFrame.minions = frameView.minions.map((minion) => ({ id: minion.id, x: minion.x, z: minion.z }));
+  driveFrame.minions = frameView.minions.map((minion) => ({
+    id: minion.id,
+    x: minion.x,
+    z: minion.z,
+    yaw: minion.yaw,
+    kind: minion.kind,
+    pose: minion.pose,
+  }));
   driveFrame.tiles = frameView.tiles;
   driveFrame.combos = frameView.combos;
   driveFrame.rifts = frameView.rifts;
@@ -397,7 +404,7 @@ function publishDrive(frameView: RenderFrame): void {
 
 const driveFrame = {
   players: [] as Array<{ x: number; z: number; role: string; local: boolean }>,
-  minions: [] as Array<{ id: number; x: number; z: number }>,
+  minions: [] as Array<{ id: number; x: number; z: number; yaw: number; kind: string; pose: string }>,
   tiles: [] as RenderFrame["tiles"],
   combos: 0,
   rifts: [] as RenderFrame["rifts"],

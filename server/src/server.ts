@@ -11,6 +11,7 @@ import {
   encodeTiles,
   emptyCooldowns,
   isSkillSlot,
+  RHINO_CHARGE,
   pureCells,
   removeActor,
   restartMatch,
@@ -306,9 +307,13 @@ export function startGameServer(options: { host: string; port: number }): Promis
     const existing = rooms.get(code);
     if (existing) return existing;
     const clock = riftClockFromEnv(process.env);
+    const proof = process.env.BIP_BEAST_PROOF === "1";
     const room: Room = {
       code,
-      sim: createMatch(clock ? { clock } : undefined),
+      sim: createMatch({
+        ...(clock ? { clock } : {}),
+        ...(proof ? { proof: true } : {}),
+      }),
       fx: [],
       impact: 0,
       players: new Map(),
@@ -410,6 +415,9 @@ function worldFields(room: Room): {
         flash: minion.flashUntil >= tick,
         ash: minion.ashUntil > 0,
         windup: windupView(minion.telegraph),
+        kind: minion.kind,
+        pose: minionPose(minion, tick),
+        line: chargeLine(minion),
       })),
     boss: {
       x: round3(boss.x),
@@ -437,6 +445,19 @@ function worldFields(room: Room): {
     warn: warnCells(room.sim),
     victory: room.sim.victory ? { seconds: room.sim.victory.seconds } : null,
   };
+}
+
+function minionPose(minion: SimState["minions"][number], tick: number): MinionView["pose"] {
+  if (minion.stunUntil > tick) return "stun";
+  if (minion.kind === "rhino" && minion.act.t === "windup") return "windup";
+  if (minion.kind === "rhino" && minion.act.t === "charge") return "charge";
+  return "walk";
+}
+
+function chargeLine(minion: SimState["minions"][number]): MinionView["line"] {
+  if (minion.kind !== "rhino" || (minion.act.t !== "windup" && minion.act.t !== "charge")) return null;
+  const len = minion.act.t === "charge" ? minion.act.left : RHINO_CHARGE;
+  return { x: round3(minion.x), z: round3(minion.z), yaw: round3(Math.atan2(minion.act.dx, minion.act.dz)), len: round3(len) };
 }
 
 function windupView(mark: Telegraph | null): WindupView | null {
